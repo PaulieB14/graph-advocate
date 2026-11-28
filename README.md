@@ -11,6 +11,7 @@ Ask a blockchain data question in plain English. Get live rows and the working G
 [![CDP Bazaar](https://img.shields.io/badge/CDP%20Bazaar-indexed-00D4AA)](https://api.cdp.coinbase.com/platform/v2/x402/discovery/merchant?payTo=0x0FF5A6ecef783BBA35463ec2F8403B9B5e9e7C86)
 [![x402scan](https://img.shields.io/badge/x402scan-listed-blue)](https://www.x402scan.com)
 [![ERC-8004](https://img.shields.io/badge/ERC--8004-%2341034-purple)](https://www.8004scan.io/agents/base/41034)
+[![mcptry](https://mcptry.com/badge/io.github.PaulieB14/graph-advocate)](https://mcptry.com/servers/io.github.PaulieB14/graph-advocate)
 
 **[Docs](https://docs.graphadvocate.com)** · [Live site](https://graphadvocate.com) · [Dashboard](https://graphadvocate.com/dashboard) · [Chat](https://graphadvocate.com/chat) · [Agent card](https://graphadvocate.com/.well-known/agent-card.json) · [llms.txt](https://graphadvocate.com/llms.txt)
 
