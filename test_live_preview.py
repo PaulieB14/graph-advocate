@@ -101,6 +101,18 @@ class TestLivePreview(LiveBase):
         self.assertIn("live_preview", prev["example"]["label"])
         self.assertIn("teaser", prev)
 
+    def test_uniswap_tvl_question_ranks_by_tvl(self):
+        with mock.patch.object(lp, "_fetch", return_value=UNI_DATA) as f:
+            prev = fp.build("Uniswap V3 pools by TVL", "tvl1")
+        lv = prev["live_preview"]
+        self.assertIn("orderBy: totalValueLockedUSD", lv["query"])
+        self.assertIn("TVL", lv["scope"])
+        self.assertNotIn("volume", lv["scope"])
+        with mock.patch.object(lp, "_fetch", return_value=UNI_DATA):
+            vol = fp.build("top Uniswap V3 pools on Ethereum by volume", "tvl2")
+        self.assertIn("orderBy: volumeUSD", vol["live_preview"]["query"])
+        self.assertIn("lifetime volume", vol["live_preview"]["scope"])
+
     def test_cache_avoids_second_gateway_call(self):
         with mock.patch.object(lp, "_fetch", return_value=UNI_DATA) as f:
             a = fp.build("top Uniswap V3 pools on Ethereum by volume", "c1")

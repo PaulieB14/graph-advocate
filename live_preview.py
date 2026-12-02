@@ -108,6 +108,7 @@ def _chain_of(low: str, supported: dict[str, Any]) -> str | None:
 
 _ADDRESS_RE = re.compile(r"0x[0-9a-f]{2,}")
 _UNI_INTENT_RE = re.compile(r"\b(top|biggest|largest|most|best|highest|rank\w*|volume|pools?|liquid\w*)\b")
+_UNI_TVL_RE = re.compile(r"\btvl\b|total value locked|\bliquidity\b|\blocked\b")
 _UNI_OTHER_VERSION_RE = re.compile(r"\bv(2|4)\b|\buniswap\s*(2|4)\b")
 _AAVE_INTENT_RE = re.compile(r"\b(top|biggest|largest|markets?|reserves?|tvl|supply|deposits?|borrow\w*|total value|rank\w*)\b")
 _AAVE_USER_RE = re.compile(r"health factor|\bhf\b|my (position|wallet)")
@@ -220,6 +221,13 @@ def _uniswap(low: str, n: int = TOP_N) -> dict | None:
     if chain is None:
         return None
     sid, name = UNI_V3[chain]
+    if _UNI_TVL_RE.search(low):
+        return _spec(
+            sid, name, chain,
+            "{ _meta { block { number timestamp } } pools(first: %d, orderBy: totalValueLockedUSD, orderDirection: desc) "
+            "{ id feeTier volumeUSD totalValueLockedUSD token0 { symbol } token1 { symbol } } }" % n,
+            _rows_uniswap_pools, f"Top Uniswap V3 pools on {chain.capitalize()} by TVL (total value locked, USD)",
+            "Ranked by current total value locked; volume shown is cumulative since pool creation, not 24h.")
     return _spec(
         sid, name, chain,
         "{ _meta { block { number timestamp } } pools(first: %d, orderBy: volumeUSD, orderDirection: desc) "
