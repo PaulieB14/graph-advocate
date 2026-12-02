@@ -224,10 +224,12 @@ def _uniswap(low: str, n: int = TOP_N) -> dict | None:
     if _UNI_TVL_RE.search(low):
         return _spec(
             sid, name, chain,
-            "{ _meta { block { number timestamp } } pools(first: %d, orderBy: totalValueLockedUSD, orderDirection: desc) "
+            "{ _meta { block { number timestamp } } pools(first: %d, orderBy: totalValueLockedUSD, orderDirection: desc, "
+            "where: { volumeUSD_gt: \"1000000000\" }) "
             "{ id feeTier volumeUSD totalValueLockedUSD token0 { symbol } token1 { symbol } } }" % n,
             _rows_uniswap_pools, f"Top Uniswap V3 pools on {chain.capitalize()} by TVL (total value locked, USD)",
-            "Ranked by current total value locked; volume shown is cumulative since pool creation, not 24h.")
+            "Ranked by current total value locked. Only pools with >$1B lifetime volume are ranked: the raw TVL "
+            "ranking is dominated by spam/fake-token pools with absurd TVL. Volume shown is cumulative, not 24h.")
     return _spec(
         sid, name, chain,
         "{ _meta { block { number timestamp } } pools(first: %d, orderBy: volumeUSD, orderDirection: desc) "

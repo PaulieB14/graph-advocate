@@ -106,6 +106,7 @@ class TestLivePreview(LiveBase):
             prev = fp.build("Uniswap V3 pools by TVL", "tvl1")
         lv = prev["live_preview"]
         self.assertIn("orderBy: totalValueLockedUSD", lv["query"])
+        self.assertIn("volumeUSD_gt", lv["query"])  # spam-pool guard
         self.assertIn("TVL", lv["scope"])
         self.assertNotIn("volume", lv["scope"])
         with mock.patch.object(lp, "_fetch", return_value=UNI_DATA):
