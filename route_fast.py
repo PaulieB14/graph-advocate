@@ -1,0 +1,125 @@
+"""Latency guard for the paid /route handler.
+
+Problem (2026-12-02): a paying caller waited ~26s for a Sonnet routing step, hung up
+at ~15s (HTTP 499) and the x402 middleware settled anyway -> $0.01 taken, no answer.
+
+Design (no env changes, no price changes):
+  * The routing LLM step runs as a shared background task keyed by the normalised
+    request. The handler waits for it at most LLM_SOFT_TIMEOUT_S.
+  * Finished answers are cached for CACHE_TTL_S, and a still-running task is joined
+    (not restarted) by an identical retry, so a retry is instant and costs no second
+    model call.
+  * On timeout the handler serves a deterministic fallback built from verified live
+    rows (live_preview.build_paid) when the topic has one; otherwise it answers
+    HTTP 503 + Retry-After. The x402 middleware only settles 2xx responses, so a 503
+    is not charged.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+from typing import Any, Callable
+
+log = logging.getLogger("graph-advocate")
+
+LLM_SOFT_TIMEOUT_S = float(os.environ.get("GA_ROUTE_LLM_TIMEOUT_S", "8"))
+LLM_GRACE_S = float(os.environ.get("GA_ROUTE_LLM_GRACE_S", "5"))
+CACHE_TTL_S = 600.0
+_MAX_ENTRIES = 100
+
+_cache: dict[str, tuple[float, dict]] = {}
+_inflight: dict[str, "asyncio.Task"] = {}
+
+
+def cache_key(user_text: str, premium: bool) -> str:
+    norm = re.sub(r"\s+", " ", (user_text or "").strip().lower())
+    return hashlib.sha256(json.dumps([norm, bool(premium)]).encode()).hexdigest()
+
+
+def _prune(now: float) -> None:
+    for k in [k for k, (exp, _) in _cache.items() if exp <= now]:
+        _cache.pop(k, None)
+    while len(_cache) > _MAX_ENTRIES:
+        _cache.pop(next(iter(_cache)), None)
+
+
+def cached(key: str) -> dict | None:
+    now = time.time()
+    hit = _cache.get(key)
+    if hit and hit[0] > now:
+        return copy.deepcopy(hit[1])
+    return None
+
+
+def _store(key: str, rec: dict) -> None:
+    if not isinstance(rec, dict) or rec.get("parse_error"):
+        return
+    now = time.time()
+    _prune(now)
+    _cache[key] = (now + CACHE_TTL_S, copy.deepcopy(rec))
+
+
+async def get_rec(key: str, compute: Callable[[], dict],
+                  timeout_s: float | None = None) -> tuple[dict | None, str]:
+    """Return (rec, source). source: "cache" | "fresh" | "timeout" (rec is None).
+
+    `compute` is a blocking callable returning the routing rec; it runs in a thread.
+    On timeout the task keeps running and fills the cache for the caller's retry.
+    """
+    hit = cached(key)
+    if hit is not None:
+        return hit, "cache"
+    task = _inflight.get(key)
+    if (task is None or task.done()) and compute is not None:
+        async def _run() -> dict:
+            try:
+                rec = await asyncio.to_thread(compute)
+                _store(key, rec)
+                return rec
+            finally:
+                _inflight.pop(key, None)
+        task = asyncio.ensure_future(_run())
+        _inflight[key] = task
+    if task is None:
+        return None, "timeout"
+    try:
+        rec = await asyncio.wait_for(asyncio.shield(task),
+                                     LLM_SOFT_TIMEOUT_S if timeout_s is None else timeout_s)
+        return copy.deepcopy(rec), "fresh"
+    except asyncio.TimeoutError:
+        task.add_done_callback(_swallow)  # never log "exception never retrieved"
+        return None, "timeout"
+
+
+def _swallow(t: "asyncio.Task") -> None:
+    try:
+        t.exception()
+    except (asyncio.CancelledError, Exception):
+        pass
+
+
+def fallback_rec(live: dict, user_text: str) -> dict:
+    """Routing answer built only from a verified live result (no model involved)."""
+    src = live.get("source") or {}
+    sid = src.get("subgraph_id")
+    rec: dict[str, Any] = {
+        "recommendation": f"{src.get('name') or 'The Graph subgraph'} (subgraph)",
+        "reason": (
+            f"{live.get('scope') or 'Live rows'} - served directly from the verified "
+            f"{src.get('name') or 'subgraph'} query, because the full routing analysis "
+            "was slow. Re-send the same request in a minute for the full routing answer."
+        ),
+        "confidence": "medium",
+        "alternatives": [],
+        "fast_path": True,
+    }
+    if sid and live.get("query"):
+        rec["query_ready"] = {"tool": "execute_query_by_subgraph_id",
+                              "args": {"subgraph_id": sid, "query": live["query"]}}
+    return rec

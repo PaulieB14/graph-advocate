@@ -37,6 +37,11 @@ class _Client:
 
 
 class TestPaidRouteResult(unittest.TestCase):
+    def setUp(self):
+        import route_fast
+        route_fast._cache.clear()
+        route_fast._inflight.clear()
+
     def _client(self, rec):
         import x402.http.middleware.fastapi as mw
         import a2a_server
@@ -88,6 +93,62 @@ class TestPaidRouteResult(unittest.TestCase):
         if r.status_code == 404:
             self.skipTest("x402 route not mounted without CDP credentials")
         self.assertNotIn("result", r.json())
+
+    # --- latency guard (route_fast) -------------------------------------------------
+    def _slow_ask(self, rec, delay=0.6):
+        import time
+
+        def _f(*a, **k):
+            time.sleep(delay)
+            return (dict(rec), None)
+        return _f
+
+    def test_slow_model_serves_live_rows_fast_path(self):
+        import route_fast
+        a2a, c = self._client({})
+        with mock.patch.object(route_fast, "LLM_SOFT_TIMEOUT_S", 0.1), \
+             mock.patch.object(a2a, "ask_graph_advocate", side_effect=self._slow_ask(REC)), \
+             mock.patch.object(lp, "_fetch", return_value=POOLS):
+            r = c.post("/route", json={"request": "top Uniswap V3 pools on Ethereum by volume"})
+        if r.status_code == 404:
+            self.skipTest("x402 route not mounted without CDP credentials")
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        d = r.json()
+        self.assertTrue(d["fast_path"])
+        self.assertEqual(d["result"]["rows"][0]["volume_usd_lifetime"], "$609.17B")
+        self.assertEqual(d["query_ready"]["args"]["subgraph_id"], lp.UNI_V3_ETH)
+
+    def test_slow_model_without_fast_path_is_503_unsettled_then_retry_is_cached(self):
+        import route_fast
+        a2a, c = self._client({})
+        q = "which subgraph indexes obscure frobnicator protocol events"
+        rec = {"recommendation": "subgraph-registry", "reason": "x", "confidence": "high"}
+        with mock.patch.object(route_fast, "LLM_SOFT_TIMEOUT_S", 0.1), \
+             mock.patch.object(route_fast, "LLM_GRACE_S", 0.1), \
+             mock.patch.object(a2a, "ask_graph_advocate", side_effect=self._slow_ask(rec)) as ask, c:
+            # `with c` keeps ONE event loop alive, like the real server, so the
+            # background model task survives between the two requests.
+            r = c.post("/route", json={"request": q})
+            if r.status_code == 404:
+                self.skipTest("x402 route not mounted without CDP credentials")
+            self.assertEqual(r.status_code, 503)  # >= 400: x402 middleware does not settle
+            self.assertEqual(r.headers.get("retry-after"), "20")
+            self.assertEqual(r.json()["error"], "routing_in_progress")
+            import time
+            time.sleep(0.9)
+            r2 = c.post("/route", json={"request": "  " + q.upper() + " "})
+        self.assertEqual(r2.status_code, 200, r2.text[:300])
+        self.assertEqual(r2.json()["recommendation"], "subgraph-registry")
+        self.assertEqual(ask.call_count, 1)  # retry did not re-run the model
+
+    def test_fast_model_unchanged(self):
+        a2a, c = self._client({})
+        with mock.patch.object(a2a, "ask_graph_advocate", return_value=({"recommendation": "x", "confidence": "high"}, None)):
+            r = c.post("/route", json={"request": "anything at all", "execute": False})
+        if r.status_code == 404:
+            self.skipTest("x402 route not mounted without CDP credentials")
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn("fast_path", r.json())
 
 
 if __name__ == "__main__":

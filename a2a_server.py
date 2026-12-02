@@ -10159,9 +10159,48 @@ def build_app():
                 # Paid -> Sonnet tier by default; {"premium": true} selects Opus.
                 # Pricing is unchanged (X402_PRICE_CENTS); a separately priced
                 # premium resource is the intended hook before relying on it.
-                rec, _ = await asyncio.to_thread(
-                    ask_graph_advocate, user_text, requesting_agent="x402-paid",
-                    priority=True, premium=bool(req_data.get("premium")))
+                #
+                # Latency guard (route_fast): the model step used to take ~22s, a
+                # paying caller hung up at 15s and the payment still settled. The
+                # model now gets a soft timeout; a retry joins the still-running
+                # call / its cached answer, and a verified live-rows fallback (or a
+                # non-settled 503) covers the gap so nobody pays for nothing.
+                import route_fast as _rf
+                _premium = bool(req_data.get("premium"))
+                _rkey = _rf.cache_key(user_text, _premium)
+                rec, _src = await _rf.get_rec(
+                    _rkey,
+                    lambda: ask_graph_advocate(
+                        user_text, requesting_agent="x402-paid",
+                        priority=True, premium=_premium)[0])
+                _fast_path = False
+                if rec is None:
+                    _live = None
+                    if req_data.get("execute", True):
+                        try:
+                            import live_preview as _lp0
+                            _live = await asyncio.to_thread(_lp0.build_paid, user_text)
+                        except Exception:
+                            log.exception("X402-ROUTE fast-path live rows failed")
+                    if _live:
+                        rec = _rf.fallback_rec(_live, user_text)
+                        rec["result"] = _live
+                        _fast_path = True
+                        log.warning(f"X402-ROUTE llm slow (>{_rf.LLM_SOFT_TIMEOUT_S}s): served live-rows fast path for: {user_text[:60]}")
+                    else:
+                        # No verified fast path for this topic: give the model a few
+                        # more seconds (joining the same task), still inside a typical
+                        # 15s client timeout, before declining without settling.
+                        rec, _src = await _rf.get_rec(_rkey, None, timeout_s=_rf.LLM_GRACE_S)
+                    if rec is None:
+                        log.warning(f"X402-ROUTE llm slow (>{_rf.LLM_SOFT_TIMEOUT_S + _rf.LLM_GRACE_S}s), no fast path: 503 (unsettled) for: {user_text[:60]}")
+                        return _RouteJSON({
+                            "error": "routing_in_progress",
+                            "message": ("Your request is still being analysed. You have NOT been "
+                                        "charged. Retry the identical request in ~20 seconds - the "
+                                        "finished answer will be served instantly."),
+                            "retry_after_seconds": 20,
+                        }, status_code=503, headers={"Retry-After": "20"})
 
                 # The caller paid. If the routing answer carries a runnable
                 # subgraph query, run it and hand back rows instead of
@@ -10169,7 +10208,7 @@ def build_app():
                 # the one failure the auto-scorer can't see (it grades shape,
                 # not delivery) and the one customers retry over.
                 # Routing-only callers opt out with {"execute": false}.
-                if req_data.get("execute", True):
+                if req_data.get("execute", True) and not _fast_path:
                     try:
                         executed = await execute_query_ready(rec)
                     except Exception:
@@ -10197,7 +10236,7 @@ def build_app():
                 # If the model's own query was missing or failed and we have a verified
                 # query for the topic (Uniswap/Aave/Compound/ENS/Polymarket), serve that
                 # instead (up to 25 rows). Strictly additive: any failure keeps `rec`.
-                if req_data.get("execute", True):
+                if req_data.get("execute", True) and not _fast_path:
                     try:
                         from subgraph_exec import build_result_block
                         _res = build_result_block(rec.get("executed"))
@@ -13331,6 +13370,7 @@ def build_app():
         Route("/chat", chat_post, methods=["POST"]),
         # x402scan discovery routes
         Route("/.well-known/x402", well_known_x402_endpoint),
+        Route("/.well-known/x402.json", well_known_x402_endpoint),
         Route("/openapi.json", openapi_endpoint),
         # Crawler / registry discovery (discovery_files.py)
         Route("/robots.txt", _robots_endpoint),
@@ -13386,6 +13426,16 @@ def build_app():
 
     import threading as _threading
     state = {"fetch_thread": None}
+
+    # Agent-card aliases crawlers probe. Each serves the real card (200 JSON)
+    # with the deprecation hint pointing at the canonical path.
+    _AGENT_CARD_ALIAS_PATHS = (
+        "/.well-known/agent.json",
+        "/agent.json",
+        "/.well-known/agent-card",
+        "/a2a/agent-card.json",
+        "/.well-known/a2a/agent-card.json",
+    )
 
     async def combined(scope, receive, send):
         global DISCOVERY_COUNT
@@ -13589,7 +13639,7 @@ def build_app():
         if scope["type"] == "http" and scope["path"] == "/.well-known/agent-card.json":
             DISCOVERY_COUNT += 1
 
-        if scope["type"] == "http" and scope["path"] == "/.well-known/agent.json":
+        if scope["type"] == "http" and scope["path"] in _AGENT_CARD_ALIAS_PATHS:
             # Deprecated discovery path (pre-A2A-0.3). Serve the real card so
             # nothing breaks, but attach an explicit "moved" message + headers
             # so callers migrate to /.well-known/agent-card.json. Handling it
@@ -13616,7 +13666,7 @@ def build_app():
             ]})
             await send({"type": "http.response.body", "body": _body})
             return
-        if scope["type"] == "http" and scope["path"] == "/mcp" and scope.get("method", "GET") == "GET":
+        if scope["type"] == "http" and scope["path"] == "/mcp" and scope.get("method", "GET") in ("GET", "HEAD"):
             # Health check endpoint for MCP — returns JSON for 8004scan and other validators
             body = json.dumps({
                 "name": "Graph Advocate MCP",
@@ -13646,7 +13696,7 @@ def build_app():
         elif scope["type"] == "http" and scope["path"] in ("/graphadvocate.png", "/favicon.ico", "/favicon.png"):
             # Static assets for the landing page + x402scan card
             await extra(scope, receive, send)
-        elif scope["type"] == "http" and (scope["path"] in ("/robots.txt", "/sitemap.xml", "/.well-known/mcp/server.json", "/.well-known/mcp.json", "/.well-known/ard.json", "/.well-known/agent-registration.json", "/health", "/healthz", "/logs", "/dashboard", "/dashboard/data", "/chat", "/openapi.json", "/.well-known/x402", "/llms.txt", "/SKILL.md", "/skill.md", "/quota", "/preview", "/admin/outreach-pay", "/admin/self-test-paid", "/admin/x402-graph-test", "/admin/prune-activity", "/admin/backfill-quality", "/admin/backfill-paid-by-wallet", "/hyperliquid", "/polymarket", "/copytrade", "/hyperliquid-live", "/x402") or scope["path"].startswith("/export/") or scope["path"].startswith("/feedback") or scope["path"].startswith("/quality") or scope["path"].startswith("/agents/") or scope["path"].startswith("/bazaar/") or scope["path"].startswith("/claw/") or scope["path"].startswith("/copytrade") or scope["path"].startswith("/x402") or scope["path"].startswith("/webhook/")):
+        elif scope["type"] == "http" and (scope["path"] in ("/robots.txt", "/sitemap.xml", "/.well-known/mcp/server.json", "/.well-known/mcp.json", "/.well-known/ard.json", "/.well-known/agent-registration.json", "/health", "/healthz", "/logs", "/dashboard", "/dashboard/data", "/chat", "/openapi.json", "/.well-known/x402", "/.well-known/x402.json", "/llms.txt", "/SKILL.md", "/skill.md", "/quota", "/preview", "/admin/outreach-pay", "/admin/self-test-paid", "/admin/x402-graph-test", "/admin/prune-activity", "/admin/backfill-quality", "/admin/backfill-paid-by-wallet", "/hyperliquid", "/polymarket", "/copytrade", "/hyperliquid-live", "/x402") or scope["path"].startswith("/export/") or scope["path"].startswith("/feedback") or scope["path"].startswith("/quality") or scope["path"].startswith("/agents/") or scope["path"].startswith("/bazaar/") or scope["path"].startswith("/claw/") or scope["path"].startswith("/copytrade") or scope["path"].startswith("/x402") or scope["path"].startswith("/webhook/")):
             await extra(scope, receive, send)
         elif scope["type"] == "http" and (
             scope["path"] in ("/route", "/tip", "/ask")

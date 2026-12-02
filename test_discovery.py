@@ -140,6 +140,20 @@ class TestRoutes(unittest.TestCase):
             self.assertEqual(r.status_code, 200, path)
             self.assertIn(ctype, r.headers["content-type"], path)
 
+    def test_discovery_aliases_200(self):
+        for path in ("/.well-known/x402.json", "/agent.json", "/.well-known/agent.json",
+                     "/.well-known/agent-card", "/a2a/agent-card.json",
+                     "/.well-known/a2a/agent-card.json"):
+            r = self.c.get(path)
+            self.assertEqual(r.status_code, 200, path)
+            self.assertIn("application/json", r.headers["content-type"], path)
+        self.assertIn("resources", self.c.get("/.well-known/x402.json").json())
+        self.assertEqual(self.c.get("/agent.json").json().get("name"), "Graph Advocate")
+
+    def test_head_mcp_200(self):
+        self.assertEqual(self.c.head("/mcp").status_code, 200)
+        self.assertEqual(self.c.get("/mcp").status_code, 200)
+
     def test_openapi_has_tip(self):
         spec = self.c.get("/openapi.json").json()
         self.assertIn("/tip", spec["paths"])
