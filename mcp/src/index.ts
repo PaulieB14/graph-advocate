@@ -213,7 +213,7 @@ const TOOLS = [
 ] as const;
 
 const server = new Server(
-  { name: "graph-advocate-mcp", version: "2.11.1" },
+  { name: "graph-advocate-mcp", version: "2.12.0" },
   { capabilities: { tools: {} } },
 );
 

@@ -66,6 +66,17 @@ That is deliberate. A paid tool returns its 402 challenge as structured data —
 
 The daily free allowance applies to Graph Advocate's **A2A** endpoint, not to the HTTP `/route` path this package calls. `check_quota` reporting `remaining_today: 3` does **not** make the next `route_data_request` free — that one is charged every call. The tool descriptions say so too; this note exists because the older `/quota` response implied otherwise.
 
+## Changelog
+
+### 2.12.0
+
+New paid tools for Lido Lend (Lido's WETH/wstETH lending market on Ethereum):
+
+- `lido_lend_market` ($0.05) — live market report: every borrower's health, rates, oracle gap, settlement queue and 30-day history
+- `lido_lend_position` ($0.01) — live health, LTV, activation buckets and settlement-queue status for one address
+
+Both call the existing Graph Advocate HTTP endpoints. Prices and the rest of the tool surface are unchanged.
+
 ## Links
 
 - Service: <https://graphadvocate.com>
