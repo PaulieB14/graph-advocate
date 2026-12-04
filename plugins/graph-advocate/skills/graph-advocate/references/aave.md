@@ -1,10 +1,10 @@
 # Aave MCP Reference
 
-`graph-aave-mcp` — 40 tools across 16 Graph subgraphs + Aave V4 API. Distributed
+`graph-aave-mcp` — 64 tools across 18 Graph subgraphs + Aave V4 API. Distributed
 as a separate npm package; this skill only references it for routing.
 
 ## V2/V3 Tools (Graph Subgraphs)
-Requires GRAPH_API_KEY. 16 tools covering 7 chains.
+Requires GRAPH_API_KEY. 15 tools + a raw query tool covering 7 chains.
 
 | Tool | Description |
 |------|-------------|

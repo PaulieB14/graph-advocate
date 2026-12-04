@@ -1,6 +1,6 @@
 # Polymarket MCP Reference
 
-`graph-polymarket-mcp` — 31 tools combining 8 Graph subgraphs + REST APIs.
+`graph-polymarket-mcp` — 35 tools combining 8 Graph subgraphs + REST APIs.
 Distributed as a separate npm package; this skill only references it for routing.
 
 ## When to Use This vs Token API

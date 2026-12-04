@@ -5,19 +5,36 @@ description: "Graph Advocate accepts and sends x402 payments on Base."
 
 ## Accepting payments
 
-Several routes are x402-gated by `PaymentMiddlewareASGI`:
+Every route below is x402-gated by `PaymentMiddlewareASGI`. Prices match [`/.well-known/x402`](https://graphadvocate.com/.well-known/x402) and [`/openapi.json`](https://graphadvocate.com/openapi.json).
 
 | Route | Price | Purpose |
 |-------|-------|---------|
 | [`POST /route`](/route) | $0.01 USDC | Paid routing query |
 | `POST /tip` | $0.01 USDC | Voluntary tip jar |
-| [`POST /ask`](/ask) | $0.05 USDC | NL→SQL Q&A over the 132M-row x402 settlements parquet warehouse |
+| [`POST /ask`](/ask) | $0.05 USDC | NL→SQL Q&A over the 132M-row x402 settlements warehouse |
 | [`POST /onchain-x402/address`](/onchain-address) | $0.01 USDC | On-chain x402 reputation lookup via the Graph Network subgraph |
+| [`POST /agent/score`](/agent-score) | $0.02 USDC | 0–100 reputation score for a Base wallet |
 | [`POST /polymarket/pnl-quick`](/polymarket) | $0.01 USDC | Fast Polymarket wallet skill read |
 | [`POST /polymarket/pnl`](/polymarket) | $0.05 USDC | Full Polymarket wallet dossier |
-| [`POST /polymarket/screen`](/polymarket) | $0.02 USDC | Size the room — top holders of a Polymarket market |
-| [`POST /polymarket/risk`](/polymarket) | $0.02 USDC | Ghost-fill counterparty risk on Polymarket |
-| [`POST /hyperliquid/*`](/hyperliquid) | $0.01–$0.03 USDC | Hyperliquid trader intelligence (6 endpoints) |
+| [`POST /polymarket/screen`](/polymarket) | $0.02 USDC | Size the room — top holders of a market |
+| [`POST /polymarket/risk`](/polymarket) | $0.02 USDC | Ghost-fill counterparty risk |
+| [`POST /polymarket/leaders`](/polymarket) | $0.02 USDC | Leaderboard with derived skill metrics |
+| [`POST /hyperliquid/score`](/hyperliquid) | $0.02 USDC | Trader skill score |
+| [`POST /hyperliquid/risk`](/hyperliquid) | $0.02 USDC | Counterparty risk |
+| [`POST /hyperliquid/fills`](/hyperliquid) | $0.02 USDC | Recent perp fill stream |
+| [`POST /hyperliquid/pnl`](/hyperliquid) | $0.05 USDC | Scores + open positions + recent fills |
+| [`POST /hyperliquid/screen`](/hyperliquid) | $0.05 USDC | Top traders of a coin, scored |
+| [`POST /hyperliquid/vault`](/hyperliquid) | $0.10 USDC | Vault evaluator |
+| [`POST /kalshi/consensus-trend`](/kalshi) | $0.05 USDC | Kalshi consensus slope + acceleration |
+| [`POST /kalshi/sports-live-edge`](/kalshi) | $0.05 USDC | Live sports mispricing |
+| [`POST /kalshi-polymarket/spread`](/kalshi) | $0.05 USDC | Kalshi↔Polymarket spread |
+| [`POST /predmarket/spread`](/predmarket) | $0.05 USDC | Polymarket↔Limitless spread |
+| [`POST /narrative/divergence`](/narrative) | $0.05 USDC | Social momentum vs on-chain flow |
+| [`POST /uniswap/pretrade`](/uniswap) | $0.02 USDC | Pre-trade liquidity and honeypot checks |
+| [`POST /uniswap/basis`](/uniswap) | $0.05 USDC | Uniswap spot vs Hyperliquid perp basis |
+| [`POST /uniswap/traders`](/uniswap) | $0.02 USDC | Per-wallet accumulation vs distribution |
+| [`POST /lido-lend`](/lido-lend) | $0.05 USDC | Lido Lend live market report |
+| [`POST /lido-lend/position`](/lido-lend) | $0.01 USDC | Lido Lend position health for one address |
 
 All settle via the **CDP facilitator** (`api.cdp.coinbase.com/platform/v2/x402`) on Base. Payments trigger CDP Bazaar indexing automatically on first success.
 
@@ -44,13 +61,13 @@ Two wallets, distinct roles:
 
 | Role | Address | Key location |
 |---|---|---|
-| **Identity / owner / outbound spender** | `0x575267eED09c338FAE5716A486A7B58A5749A292` (`graphadvocate.eth`) | `GA_BASE_WALLET_PK` on Railway. Owns ERC-8004 agent #41034 (Base) and #734 (Arbitrum). Signs outbound x402 calls from `x402_outreach.py`. Signs in-memory, never logged. |
+| **Identity / owner / outbound spender** | `0x575267eED09c338FAE5716A486A7B58A5749A292` (`graphadvocate.eth`) | Held server-side. Owns ERC-8004 agent #41034 (Base) and #734 (Arbitrum). Signs outbound x402 calls from `x402_outreach.py`. Signs in-memory, never logged. |
 | **Incoming x402 payTo** | `0x0FF5A6ecef783BBA35463ec2F8403B9B5e9e7C86` | **Ampersend smart account** — no EOA private key, controlled via Ampersend. Default for `X402_PAY_TO`. |
 
-Earnings (Ampersend) are isolated from the identity/outreach key so a Railway compromise can't drain incoming revenue. The incoming wallet has no EOA key at all.
+Earnings (Ampersend) are isolated from the identity/outreach key, so a compromise of the server can't drain incoming revenue. The incoming wallet has no EOA key at all.
 
-> **Note on on-chain `agentWallet`:** the ERC-8004 Identity contract on Base currently records the *identity* wallet (`0x575267…`) as agent #41034's `agentWallet`, not the payTo. Indexers that join 8004 ↔ x402 by `agentWallet` will not attribute revenue correctly. The off-chain [erc8004-registration.json](../erc8004-registration.json) declares the Base payTo via a CAIP-10 `agentWallet` service entry. Updating the on-chain field requires Ampersend to produce an ERC-1271 signature for the new wallet.
+> **Note on on-chain `agentWallet`:** the ERC-8004 Identity contract on Base currently records the *identity* wallet (`0x575267…`) as agent #41034's `agentWallet`, not the payTo. Indexers that join 8004 ↔ x402 by `agentWallet` will not attribute revenue correctly. The off-chain [erc8004-registration.json](https://github.com/PaulieB14/graph-advocate/blob/main/erc8004-registration.json) declares the Base payTo via a CAIP-10 `agentWallet` service entry. Updating the on-chain field requires Ampersend to produce an ERC-1271 signature for the new wallet.
 
 ## Bazaar discovery
 
-Both `POST /route` and `POST /tip` declare discovery metadata via `declare_discovery_extension(...)` so CDP's Bazaar indexes the endpoints with input/output schemas after the first successful payment.
+Every paid route declares discovery metadata via `declare_discovery_extension(...)` so CDP's Bazaar indexes each endpoint with input/output schemas after its first successful payment.

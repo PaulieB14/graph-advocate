@@ -19,11 +19,15 @@ Routes to `token-api` with tool `getV1EvmBalances` and pre-filled `network: main
 
 ## "Aave V3 liquidation risk"
 
-Routes to `graph-aave-mcp` (40 tools, cross-chain liquidation risk as a first-class capability), with a suggested tool call like `get_cross_chain_liquidation_risk`.
+Routes to `graph-aave-mcp` (64 tools, cross-chain liquidation risk as a first-class capability), with a suggested tool call like `get_cross_chain_liquidation_risk`.
 
 ## "Polymarket open interest"
 
 Routes to `graph-polymarket-mcp` with `get_global_open_interest` or `get_market_open_interest` depending on scope.
+
+## "Which Lido Lend borrowers are closest to liquidation?"
+
+Routes to the Lido Lend subgraph (`CYN2yvoi…`) with a ready query ordering open positions by `healthFactor`. For live health, see [Lido Lend](/lido-lend).
 
 ## "Raw event logs for contract X"
 

@@ -70,7 +70,7 @@ Identity wallet (ERC-8004 / ENS): `0x575267eED09c338FAE5716A486A7B58A5749A292`. 
 
 ## What it routes
 
-Plain-English questions across 15,500+ subgraphs and Token API / Substreams: Uniswap, Aave, Compound, Lido Lend, ENS, Polymarket, Hyperliquid, wallet balances, holders, swaps, and more. Also protocol MCP packages (Aave, Uniswap, Polymarket, lending, Limitless, Predict.fun).
+Plain-English questions across 15,500+ subgraphs and Token API / Substreams: Uniswap, Aave, Compound, Lido Lend, ENS, Polymarket, Hyperliquid, wallet balances, holders, swaps, and more. Also protocol MCP packages (Aave, Uniswap, Polymarket, lending, Limitless).
 
 ## Repo layout
 

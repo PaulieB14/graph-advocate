@@ -3,7 +3,7 @@ title: "Polymarket trader intelligence"
 description: "Skill-score any Polymarket wallet, screen a market's holders, and assess ghost-fill counterparty risk — derived from on-chain trade history via The Graph Token API and Pinax's Polymarket REST."
 ---
 
-Four paid x402 endpoints that turn raw Polymarket trade history into agent-ready intelligence. Every score is derived — your agent gets a decision, not a pile of fills to parse.
+Five paid x402 endpoints that turn raw Polymarket trade history into agent-ready intelligence. Every score is derived — your agent gets a decision, not a pile of fills to parse.
 
 ## What you get
 
@@ -48,7 +48,7 @@ curl -X POST 'https://graphadvocate.com/polymarket/pnl-quick' \
   -d '{"wallet": "0x…"}'
 ```
 
-Returns `skill_score` (0–100), classification, realized PnL in USDC, and win rate — for a tenth of a cent. Use it as a cheap pre-filter before paying for the full `pnl` dossier.
+Returns `skill_score` (0–100), classification, realized PnL in USDC, and win rate — for one cent. Use it as a cheap pre-filter before paying for the full `pnl` dossier.
 
 ## Sample: size the room
 

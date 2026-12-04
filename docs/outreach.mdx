@@ -44,10 +44,10 @@ If the target's 402 pricing exceeds `max_usdc`, the payment is refused and the r
 
 ## Auth
 
-`ADMIN_TOKEN` is a private shared secret set as a Railway env var. Rotate immediately if leaked.
+`ADMIN_TOKEN` is a private shared secret held server-side. Rotate immediately if leaked.
 
 ## Safety
 
 - Hard cap of $1.00 USDC per call
-- Private key read from `GA_BASE_WALLET_PK` only; never logged
-- If the env var isn't set, the endpoint returns a structured error — the server never crashes
+- The signing key is held server-side, signs in memory, and is never logged
+- If no signing key is configured, the endpoint returns a structured error — the server never crashes

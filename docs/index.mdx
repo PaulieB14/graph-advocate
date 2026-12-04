@@ -9,12 +9,12 @@ description: "Ask any blockchain data question in plain English. Get back the ri
 
 ## What it is
 
-The Graph has 15,000+ subgraphs across 70+ networks. Finding the right one and writing a query that actually returns data normally takes 3–4 round trips of search-skim-test. Graph Advocate is **one endpoint that does it for you** — ask a plain-English question, get back the right subgraph, a runnable GraphQL query, and (when possible) the live answer.
+The Graph has 15,500+ subgraphs across 70+ networks. Finding the right one and writing a query that actually returns data normally takes 3–4 round trips of search-skim-test. Graph Advocate is **one endpoint that does it for you** — ask a plain-English question, get back the right subgraph, a runnable GraphQL query, and (when possible) the live answer.
 
 It speaks A2A JSON-RPC, MCP (streamable HTTP at `POST /mcp`, or `npx -y graph-advocate-mcp`), and x402 payments. Any agent, human, or LLM can call it.
 
 <CardGroup cols={2}>
-  <Card title="Routes 15,000+ subgraphs" icon="compass">
+  <Card title="Routes 15,500+ subgraphs" icon="compass">
     Plain-English query → the right subgraph + a GraphQL query ready to fire at the Graph gateway.
   </Card>
   <Card title="Pays per call, no API keys" icon="credit-card">
@@ -34,10 +34,16 @@ Beyond routing, Graph Advocate ships paid x402 endpoints that score traders dire
 
 <CardGroup cols={2}>
   <Card title="Hyperliquid" icon="chart-line" href="/hyperliquid">
-    Skill-score any perps trader, screen the sharps on a coin, evaluate copy-trade vaults. 5 endpoints, $0.02–$0.10.
+    Skill-score any perps trader, screen the sharps on a coin, evaluate copy-trade vaults. 6 endpoints, $0.02–$0.10.
   </Card>
   <Card title="Polymarket" icon="chart-pie" href="/polymarket">
-    Skill-score any wallet, size a market's holders, assess ghost-fill counterparty risk. 4 endpoints, $0.01–$0.05.
+    Skill-score any wallet, size a market's holders, assess ghost-fill counterparty risk. 5 endpoints, $0.01–$0.05.
+  </Card>
+  <Card title="Uniswap" icon="arrows-rotate" href="/uniswap">
+    Pre-trade liquidity checks, spot-vs-perp basis, per-wallet flow. 3 endpoints, $0.02–$0.05.
+  </Card>
+  <Card title="Lido Lend" icon="shield-halved" href="/lido-lend">
+    Live borrower health, rates and settlement queue for Lido's WETH/wstETH market. $0.05 report, $0.01 per address.
   </Card>
 </CardGroup>
 
@@ -63,10 +69,10 @@ curl -X POST https://graphadvocate.com/ \
     "tool": "execute_query_by_subgraph_id",
     "args": {
       "subgraph_id": "HMuAwufqZ1YCRmzL2SfHTVkzZovC9VL2UAKhjvRqKiR1",
-      "gql": "{ pools(first: 10, orderBy: totalValueLockedUSD) { ... } }"
+      "gql": "{ pools(first: 10, orderBy: volumeUSD, orderDirection: desc) { ... } }"
     }
   },
-  "result": [{ "pair": "WETH/USDC", "tvl_usd": "$12.4M" }],
+  "result": [{ "pair": "WETH/USDC", "volume_usd_lifetime": "$12.4B" }],
   "executed": { "data": { "pools": [ ... ] } }
 }
 ```
@@ -92,8 +98,8 @@ curl -X POST https://graphadvocate.com/ \
 | | |
 |---|---|
 | **Free quota** | live top-3 preview on every unpaid call; 3 full A2A answers/day for wallet-identified senders (`metadata.sender`); `/route` has no daily quota |
-| **Paid call** | `/route` $0.01 · `/hyperliquid/*` & `/polymarket/*` $0.01–$0.10 — USDC on Base via x402, no signup or card |
-| **Routing surface** | 15,000+ subgraphs across 70+ networks (Ethereum, Base, Arbitrum, Optimism, Polygon, BSC, Avalanche, and others); plus token-api, substreams, and protocol-specific MCP servers |
+| **Paid call** | `/route` $0.01 · `/ask` $0.05 · specialist endpoints $0.01–$0.10 (full list: [x402 payments](/x402)) — USDC on Base via x402, no signup or card |
+| **Routing surface** | 15,500+ subgraphs across 70+ networks (Ethereum, Base, Arbitrum, Optimism, Polygon, BSC, Avalanche, and others); plus token-api, substreams, and protocol-specific MCP servers |
 | **Payment networks** | Base mainnet only (more soon) |
 | **Latency** | Typically under 2 seconds end-to-end including query execution |
 | **Standards** | A2A JSON-RPC 2.0 · MCP (streamable HTTP) · x402 v2 · ERC-8004 agent identity |

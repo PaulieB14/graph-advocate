@@ -5,7 +5,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).parent
 FILES = ["a2a_server.py", "README.md", "CLAUDE.md", "erc8004-registration.json",
-         "docs/route.mdx", "docs/quickstart.mdx", "docs/index.mdx", "docs/REFERENCE.md", "docs/X402-USAGE.md",
+         "docs/route.mdx", "docs/quickstart.mdx", "docs/index.mdx", "docs/REFERENCE.md", "notes/X402-USAGE.md",
          "notes/AGENTVERSE_README.md", "openclaw-skill/graph-advocate/SKILL.md",
          "plugins/graph-advocate/skills/graph-advocate/SKILL.md"]
 # Phrases that contradicted the code: /route has no daily quota; the A2A quota is 3, never 10.
