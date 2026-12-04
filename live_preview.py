@@ -306,8 +306,23 @@ def _polymarket(low: str, n: int = TOP_N) -> dict | None:
         _rows_polymarket_global, "Polymarket protocol-wide totals (cumulative)")
 
 
+def _lido_lend(low: str, n: int = TOP_N) -> dict | None:
+    if _ADDRESS_RE.search(low):
+        return None  # address-specific: that is the paid /lido-lend/position answer
+    import lido_lend_intel as _ll
+    return _spec(
+        _ll.SUBGRAPH_ID, "Lido Lend", "ethereum",
+        "{ _meta { block { number timestamp } } markets(first: 1) { totalSupply totalBorrow utilization "
+        "borrowAPY activeBorrowerCount controller { frozen paused } } positions(first: %d, orderBy: healthFactor, "
+        "orderDirection: asc, where: { borrowShares_gt: \"0\" }) { account { id } borrow collateralBD "
+        "healthFactor ltv } }" % n,
+        _ll.preview_rows, "Lido Lend WETH/wstETH market (rank 0) and its riskiest borrowers by health factor",
+        "Subgraph health uses a once-a-day oracle read; POST /lido-lend re-computes every borrower live.")
+
+
 _SPECS: dict[str, Callable[..., dict | None]] = {
     "uniswap": _uniswap, "aave": _aave, "lending": _compound, "ens": _ens, "polymarket": _polymarket,
+    "lido-lend": _lido_lend,
 }
 
 

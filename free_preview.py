@@ -9,7 +9,7 @@ Rate limits (in-memory, per process): PER_CALLER_PER_HOUR per caller key and
 GLOBAL_PER_DAY overall; over-limit callers just get the normal 402.
 
 Where a verified, runnable subgraph query exists for the matched topic (Uniswap V3,
-Aave V3, Compound V3, ENS, Polymarket — see live_preview.py) the preview also carries
+Aave V3, Compound V3, ENS, Polymarket, Lido Lend — see live_preview.py) the preview also carries
 `live_preview`: the top 3 REAL rows, cached ~10 min, with a 3.5s timeout and a silent
 fallback to the static example. build() may therefore block up to ~3.5s on a cache
 miss; async callers must run it via asyncio.to_thread.
@@ -178,7 +178,14 @@ _TOPICS: list[tuple[tuple[str, ...], str, str, str, str, dict | None]] = [
      "the exact Token API endpoint + params for your chain",
      _ex_http("GET", "/route", {"request": "top USDC holders on Ethereum"},
               "Paid /route returns the Token API path + params. This body is an example question, not live data.")),
-    (("lido", "compound", "morpho", "lending", "borrow"), "lending",
+    (("lido", "steth", "wsteth", "liquid staking"), "lido",
+     "Official Lido stETH staking subgraph (Sxx812Xg…): rewards, APR, totals",
+     "/route",
+     "stETH staking APR, oracle reward reports and total pooled ETH, plus a ready query",
+     _ex_graphql(
+         '{ totalRewards(first: 5, orderBy: block, orderDirection: desc) { apr totalRewards blockTime } }',
+         "Example Lido staking rewards query (official Lido subgraph). Not live data.")),
+    (("compound", "morpho", "lending", "borrow"), "lending",
      "Messari-standard lending subgraphs",
      "/route",
      "the best deployment for that protocol/chain plus a ready query",
@@ -186,6 +193,18 @@ _TOPICS: list[tuple[tuple[str, ...], str, str, str, str, dict | None]] = [
          '{ markets(first: 5, orderBy: totalValueLockedUSD, orderDirection: desc) { id inputToken { symbol } totalValueLockedUSD } }',
          "Illustrative Messari lending markets query shape. Not live data.")),
 ]
+# Lido Lend (WETH/wstETH lending, Morpho Blue fork) has its own subgraph; it used to
+# fall into the Messari "lending" bucket via the word "lido", which does not index it.
+_LIDO_LEND_TOPIC = (
+    "lido-lend",
+    "Lido Lend subgraph (CYN2yvoi…, Ethereum): market, borrower health, settlements; "
+    "live health via Graph Advocate /lido-lend",
+    "/lido-lend and /lido-lend/position",
+    "every borrower's LIVE health factor (riskiest first), LTV and liquidation distance, IRM rates, "
+    "oracle vs Chainlink stETH/ETH gap, controller pause/freeze/cap, settlements and 30-day history",
+    _ex_http("POST", "/lido-lend/position", {"address": "0xYOUR_ADDRESS"},
+             "Example paid endpoint + body ($0.01; the full market report is POST /lido-lend at $0.05). Not live data."),
+)
 _FALLBACK = ("fallback", "The Graph Network (15,500+ subgraphs), Token API and Substreams",
              "/route", "the best-matching subgraph/endpoint, why, and a ready-to-run query", None)
 
@@ -256,6 +275,12 @@ def _allow(key: str) -> bool:
 
 def _match_topic(low: str) -> tuple[str, str, str, str, dict | None]:
     """Return (topic_id, source, endpoint, full_answer_includes, example)."""
+    try:
+        import lido_lend_intel as _ll
+        if _ll.is_lido_lend_question(low):
+            return _LIDO_LEND_TOPIC
+    except Exception:
+        pass
     for kws, tid, s, e, f, ex in _TOPICS:
         # ".eth" is a suffix ("vitalik.eth"), so the leading-boundary rule below can never
         # match it; names fell through to the generic fallback topic.

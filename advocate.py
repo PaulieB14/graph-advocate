@@ -334,6 +334,16 @@ CRITICAL — recommendation MUST be exactly one of these values (never invent ne
   predictfun-mcp, mcp8004, 8004scan, x402-analytics, introduction, out-of-scope, comparison
   Do NOT use names like "Uniswap V3 Ethereum Subgraph" or "subgraph-query-builder" — use "subgraph-registry" instead.
 
+LIDO LEND ROUTING RULE: Lido Lend (Lido's WETH/wstETH lending market on Ethereum, a Morpho Blue
+fork with a lender-settlement queue and collateral activation) has its OWN subgraph,
+CYN2yvoiGyJjCrJV3EgTVtWK58MZ31rYhxojeYtdXoYR. Any question about Lido Lend borrowers, health,
+LTV, liquidation, settlements, supply cap, rates or its vault → recommendation = "subgraph-registry"
+with query_ready.args.subgraph_id = that ID (never a Messari lending subgraph, never graph-aave-mcp).
+Plain Lido stETH staking (APR, rewards, stETH holders) → official Lido subgraph
+Sxx812XgeKyzQPaBpR5YZWmGV5fZuBaPdh7DFhzSwiQ. Live borrower health is a paid Graph Advocate
+endpoint: POST https://graphadvocate.com/lido-lend ($0.05, market report) and
+POST https://graphadvocate.com/lido-lend/position {"address"} ($0.01).
+
 POLYMARKET ROUTING RULE (important — prevents recommending upstream when Graph Advocate
 itself wraps it with derived intelligence):
 - Raw Polymarket market data (OHLCV, market discovery, list users by PnL, raw activity feed)
@@ -1636,6 +1646,16 @@ def _fallback_route(request: str) -> dict:
     cmp = _compare_route(request)
     if cmp is not None:
         return cmp
+
+    # Lido Lend has its own subgraph; without this it fell into the Messari
+    # "lending" / Aave branches below.
+    try:
+        import lido_lend_intel as _ll
+        _ll_rec = _ll.route_rec(request)
+    except Exception:
+        _ll_rec = None
+    if _ll_rec is not None:
+        return _ll_rec
 
     # Query-template path — if the user explicitly asked us to *write* a query
     # for a known protocol, hand back a working templated query instead of a
@@ -3152,6 +3172,22 @@ def ask_graph_advocate(
         if grounded is not None:
             return grounded
 
+    # Lido Lend: deterministic, verified answer (its own subgraph), no model
+    # call. A model with registry search alone picked Messari lending
+    # subgraphs or the Aave MCP for it — neither indexes Lido Lend.
+    if not _caller_json:
+        try:
+            import lido_lend_intel as _ll
+            _ll_rec = _ll.route_rec(request)
+        except Exception as e:
+            log.warning(f"lido-lend route failed: {e}")
+            _ll_rec = None
+        if _ll_rec is not None:
+            log.info("ROUTED   lido-lend (deterministic)")
+            msgs = (history or []) + [{"role": "user", "content": request},
+                                      {"role": "assistant", "content": json.dumps(_ll_rec)}]
+            return _finalize_rec(_ll_rec, request, requesting_agent, msgs)
+
     # Run real searches and inject results as context
     search_context = ""
     try:
@@ -3313,6 +3349,13 @@ def ask_graph_advocate(
             except Exception as e:
                 log.warning(f"Query repair failed: {e}")
 
+    return _finalize_rec(rec, request, requesting_agent, messages)
+
+
+def _finalize_rec(rec: dict, request: str, requesting_agent: str, messages: list) -> tuple[dict, list]:
+    """Log, run the first query as a free demo, attach the feedback handle."""
+    import logging
+    log = logging.getLogger("graph-advocate")
     _log(requesting_agent, request, rec)
 
     # Execute the recommendation — run the first query as a demo
