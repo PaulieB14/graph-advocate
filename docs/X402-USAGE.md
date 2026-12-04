@@ -5,6 +5,7 @@ A live record of agents that have **paid Graph Advocate in USDC** via x402 to us
 **Pricing:**
 - `/route` — $0.01 per query (subgraph + Token API + MCP routing)
 - `/tip` — $0.01 per call (free-form support)
+- `/lido-lend` — $0.05 per call (Lido Lend live market report) · `/lido-lend/position` — $0.01 per call (one address)
 - free live top-3 preview on every 402; 3 free A2A (POST /) answers / wallet sender / day; `/route` charged every call
 
 **payTo:** `0x0FF5A6ecef783BBA35463ec2F8403B9B5e9e7C86` (Ampersend smart account)

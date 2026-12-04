@@ -31,6 +31,7 @@ Match the user's intent to the right service. Load only the reference you need.
 | **Uniswap pre-trade check** | `/uniswap/pretrade` (paid) | `graph-uniswap-mcp` | Real liquidity, deepest venue, honeypot flow, volume trend. $0.02 USDC. |
 | **Uniswap spot vs perp basis** | `/uniswap/basis` (paid) | — | Uniswap spot against the Hyperliquid perp — cross-venue JOIN. $0.05 USDC. |
 | **Uniswap per-wallet flow** | `/uniswap/traders` (paid) | `graph-uniswap-mcp` | Accumulators vs distributors for a token. $0.02 USDC. |
+| **Lido Lend market + borrower health** | `/lido-lend` (paid) · `/lido-lend/position` (paid) | — | Lido's WETH/wstETH lending market (subgraph CYN2yvoi…) re-computed live: every borrower's health, rates, oracle vs stETH market gap, settlement queue. $0.05 USDC; one address $0.01 USDC. |
 | **Polymarket leaderboard** | `/polymarket/leaders` (paid) | `graph-polymarket-mcp` | Top traders with derived skill metrics. $0.02 USDC. |
 | **Hyperliquid fill stream** | `/hyperliquid/fills` (paid) | — | Recent perp fills for a coin with bid/ask flow summary. $0.02 USDC. |
 | **Hyperliquid trader skill score** | `/hyperliquid/score` (paid) | — | Composite skill metrics for one HL trader. $0.02 USDC. |

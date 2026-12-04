@@ -31,6 +31,8 @@ Claude Desktop / Claude Code (`claude_desktop_config.json` or `.mcp.json`):
 | `route_data_request` | $0.01 | Plain-English question → the right service, a runnable query, and live rows where available |
 | `polymarket_trader_score` | $0.01 | Skill score + classification for a Polymarket wallet |
 | `hyperliquid_trader_score` | $0.02 | Skill score for a Hyperliquid perps trader |
+| `lido_lend_market` | $0.05 | Lido Lend live market report: every borrower's live health, rates, oracle gap |
+| `lido_lend_position` | $0.01 | Live Lido Lend position health + settlement-queue status for one address |
 | `preflight_price` | free | Read any endpoint's 402 — price, asset, network, payTo — without paying |
 | `check_quota` | free | Free daily quota remaining on the A2A endpoint |
 

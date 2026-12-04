@@ -1067,7 +1067,7 @@ class TestPublishedPricesMatchTheCatalog(unittest.TestCase):
         )
         offenders = []
         path_re = re.compile(
-            r"(/(?:polymarket|hyperliquid|kalshi[\w-]*|uniswap|predmarket|narrative|onchain-x402|agent)/[a-z-]+)"
+            r"(/(?:polymarket|hyperliquid|kalshi[\w-]*|uniswap|predmarket|narrative|onchain-x402|agent)/[a-z-]+|/lido-lend(?:/position)?\b)"
         )
         for f in targets:
             if not os.path.exists(f):

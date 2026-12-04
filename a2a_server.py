@@ -435,6 +435,8 @@ _A2A_OUTPUT_EXAMPLES = {
         "sample": {"swaps_scanned": 200, "unique_wallets": 131},
         "traders": [{"wallet": "0x5b43453f…", "buys": 3, "sells": 10, "volume_usd": 222360, "stance": "distributing"}],
     },
+    "lido-lend": {"protocol":"Lido Lend","as_of":{"block":26557294,"timestamp":"2026-12-04T14:09:47Z"},"market":{"total_supply_weth":1020.29,"total_borrow_weth":396.9,"utilization":0.389,"borrow_apy":0.006625,"supply_apy":0.002314,"rate_at_target_apr":0.011503,"supply_cap_weth":5000.0,"oracle_vs_market":{"chainlink_steth_eth":0.998004,"gap_bps":-19.96}},"controller":{"paused":False,"frozen":False,"has_bad_debt":False,"settlement_queue":{"borrowers":3,"root":"0xa02f498e5102552ee27a2f10caa5104adbab03f9"}},"borrowers":{"count":3,"at_risk_count":0,"riskiest_first":[{"borrower":"0xa02f498e5102552ee27a2f10caa5104adbab03f9","debt_weth":80.0004,"collateral_wsteth":75.6733,"health_factor":1.1596,"ltv":0.8451,"liquidation_price_drop_pct":13.763,"health_factor_at_market_price":1.1573,"risk":"healthy","next_to_settle":True}]},"history_30d":{"window_days":5,"totals":{"supplied_weth":1033.65,"borrowed_weth":401.9,"settled_debt_weth":2.0}}},
+    "lido-lend/position": {"protocol":"Lido Lend","address":"0x83ddf9b39da1607db2c52fba53d1852e38d18157","health":{"debt_weth":36.9003,"collateral_wsteth":40.9989,"health_factor":1.3621,"ltv":0.7195,"liquidation_price_drop_pct":26.582,"health_factor_at_market_price":1.3593,"risk":"healthy"},"collateral_activation":{"active_wsteth":30.6057,"activating_wsteth":10.3931,"unlock_time":"2026-12-04T14:06:06Z"},"settlement":{"in_settlement_queue":True,"is_next_to_settle":False,"queue_root":"0xa02f498e5102552ee27a2f10caa5104adbab03f9","personal_target_ltv":None},"recent_events":[{"type":"supply_collateral","time":"2026-12-04T11:51:23Z","amount_wsteth":10.3931}]},
     "onchain-x402/address": {
         "address": "0x0ff5a6ecef783bba35463ec2f8403b9b5e9e7c86",
         "as_recipient": {"totalPayments": "47", "totalVolumeDecimal": "0.47", "lastPaymentTimestamp": "1780500000"},
@@ -536,6 +538,8 @@ _PAID_NOTES = {
         'uniswap/basis': 'Uniswap spot vs Hyperliquid perp basis (cross-venue JOIN)',
         'uniswap/traders': 'Uniswap per-wallet flow: accumulators vs distributors',
         'agent/score': '0-100 reputation: ERC-8004 + USDC settlement + on-chain feedback',
+        'lido-lend': 'Lido Lend live market report: every borrower\'s live health, IRM, oracle gap',
+        'lido-lend/position': 'Lido Lend position: live health, LTV, activation, settlement queue',
 }
 
 
@@ -661,6 +665,20 @@ _PAID_CATALOG = {
         "op_id": 'kalshiSportsLiveEdge', "desc": 'Live sports mispricing detector: play-by-play momentum vs market candlestick reaction; flags latency-arb windows.',
         "a2a": False, "openapi": True, "wellknown": True,
     },
+    'lido-lend': {
+        "path": "/lido-lend",
+        "log_prefix": 'lido-lend-market', "price": '$0.05', "amount": '50000', "body": {},
+        "op_id": 'lidoLendMarket',
+        "desc": "Lido Lend (WETH/wstETH, Ethereum) live market report: every borrower's live health factor, LTV and liquidation distance (riskiest first), AdaptiveCurveIrm borrow/supply APY and rate at target, oracle vs Chainlink stETH/ETH gap, controller pause/freeze/supply cap, settlement queue root, recent settlements and 30-day daily history.",
+        "a2a": True, "openapi": True, "wellknown": True,
+    },
+    'lido-lend/position': {
+        "path": "/lido-lend/position",
+        "log_prefix": 'lido-lend-position', "price": '$0.01', "amount": '10000', "body": {'address': '0x83ddf9b39da1607db2c52fba53d1852e38d18157'},
+        "op_id": 'lidoLendPosition',
+        "desc": 'Lido Lend position for one address: live health factor, LTV, liquidation distance, active/activating/dust collateral and unlock time, settlement-queue status (root, personal target LTV, slices), vault shares and recent events.',
+        "a2a": True, "openapi": True, "wellknown": True,
+    },
     'onchain-x402/address': {
         "path": "/onchain-x402/address",
         "log_prefix": 'onchain-x402-addr', "price": '$0.01', "amount": '10000', "body": {'address': '0x...'},
@@ -776,6 +794,13 @@ def _pick_output_example(user_text: str | None) -> tuple[str, dict]:
         label = "hyperliquid/score"
     elif has("x402") and has("summary", "lifetime", "received", "payer", "payment"):
         label = "onchain-x402/address"
+    else:
+        try:
+            import lido_lend_intel as _ll
+            if _ll.is_lido_lend_question(user_text):
+                label = "lido-lend/position" if re.search(r"0x[0-9a-fA-F]{40}", user_text or "") else "lido-lend"
+        except Exception:
+            pass
     if label and label in _A2A_OUTPUT_EXAMPLES:
         return label, _A2A_OUTPUT_EXAMPLES[label]
     return "routing", _A2A_ROUTING_EXAMPLE
@@ -2077,6 +2102,8 @@ _BAZAAR_TAGS_BY_PREFIX = (
     ("/narrative/", ["narrative", "social", "uniswap", "token flows", "onchain data"]),
     ("/uniswap/", ["uniswap", "dex", "defi", "token risk", "onchain data"]),
     ("/agent/", ["erc-8004", "agent reputation", "base", "wallet score", "x402"]),
+    ("/lido-lend", ["lido", "lending", "health factor", "wsteth", "the graph"]),
+    ("/lido-lend/", ["lido", "lending", "health factor", "wsteth", "the graph"]),
 )
 
 
@@ -3197,6 +3224,45 @@ SKILLS = [
         input_modes=["text"],
         output_modes=["text"],
     ),
+    AgentSkill(
+        id="lido_lend_market",
+        name="Lido Lend live market report",
+        description=(
+            "POST /lido-lend {}. Lido Lend (Lido's WETH/wstETH lending market on Ethereum, a "
+            "Morpho Blue fork) re-computed live: every borrower's health factor, LTV and "
+            "liquidation distance (riskiest first), borrow/supply APY from the AdaptiveCurveIrm, "
+            "oracle vs Chainlink stETH/ETH gap, controller pause/freeze/supply cap, settlement "
+            "queue, recent settlements and 30-day history. Lido Lend subgraph + mainnet eth_calls. "
+            "$0.05 USDC per call on Base."
+        ),
+        tags=["lido", "lido-lend", "lending", "wsteth", "health-factor", "liquidation",
+              "defi", "thegraph", "subgraph", "x402"],
+        examples=[
+            "Which Lido Lend borrowers are closest to liquidation?",
+            "Lido Lend utilization, borrow APY and supply cap usage right now",
+            "How far is the stETH market price from the Lido Lend oracle?",
+        ],
+        input_modes=["text"],
+        output_modes=["text"],
+    ),
+    AgentSkill(
+        id="lido_lend_position",
+        name="Lido Lend position health",
+        description=(
+            "POST /lido-lend/position {address}. One address on Lido Lend, live: health factor, "
+            "LTV, liquidation distance, active/activating collateral and unlock time, "
+            "settlement-queue status (queue root, personal target LTV) and recent events. "
+            "$0.01 USDC per call on Base."
+        ),
+        tags=["lido", "lido-lend", "lending", "wsteth", "health-factor", "wallet", "x402"],
+        examples=[
+            "Health factor of 0x83dd… on Lido Lend",
+            "Is my Lido Lend collateral still activating?",
+            "Am I next in the Lido Lend settlement queue?",
+        ],
+        input_modes=["text"],
+        output_modes=["text"],
+    ),
 ]
 
 
@@ -3720,6 +3786,8 @@ class GraphAdvocateExecutor(AgentExecutor):
                     "uniswap/pretrade",
                     "uniswap/basis",
                     "uniswap/traders",
+                    "lido-lend",
+                    "lido-lend/position",
                     "kalshi-polymarket/spread",
                     "ask",
                 ]),
@@ -10871,6 +10939,67 @@ def build_app():
                                    "message": "The Graph gateway was unreachable; retry shortly.",
                                    "retry_after_seconds": 30}, status_code=502)
 
+        async def _lido_lend_market_handler(request):
+            """$0.05 — Lido Lend live market report (subgraph + mainnet eth_calls).
+
+            Every failure path answers >= 400 so the x402 middleware never
+            settles: an RPC or gateway outage costs the caller nothing.
+            """
+            from lido_lend_intel import (lido_lend_market_report, LidoLendIntelError,
+                                         LidoLendUpstreamError)
+            try:
+                result = await lido_lend_market_report()
+                _log_request("x402-paid", "lido-lend-market", "lido-lend-market", "high",
+                             "lido-lend-subgraph", response=result)
+                return _RouteJSON(result)
+            except LidoLendIntelError as exc:
+                return _RouteJSON({"error": "unanswerable", "message": str(exc)[:200]}, status_code=400)
+            except LidoLendUpstreamError as exc:
+                log.warning(f"lido-lend market upstream: {exc}")
+                return _RouteJSON({"error": "upstream_unavailable",
+                                   "message": "Ethereum RPC or The Graph gateway was unreachable; you were not charged. Retry shortly.",
+                                   "retry_after_seconds": 30}, status_code=502, headers={"Retry-After": "30"})
+            except Exception as exc:
+                log.exception("lido-lend market crashed")
+                _log_paid_failure("lido-lend-market", exc)
+                return _RouteJSON({"error": "internal_error",
+                                   "message": "Report failed; you were not charged.",
+                                   "retry_after_seconds": 30}, status_code=502)
+
+        async def _lido_lend_position_handler(request):
+            """$0.01 — Lido Lend position health for one address (live)."""
+            from lido_lend_intel import (lido_lend_position, LidoLendIntelError,
+                                         LidoLendUpstreamError)
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
+            address = str(body.get("address") or body.get("wallet") or body.get("user") or "").strip()
+            if not address:
+                return _RouteJSON({"error": "address_required",
+                                   "expected_body": {"address": "0x83ddf9b39da1607db2c52fba53d1852e38d18157"}},
+                                  status_code=400)
+            try:
+                result = await lido_lend_position(address)
+                _log_request("x402-paid", f"lido-lend-position {address[:42]}", "lido-lend-position",
+                             "high", "lido-lend-subgraph", response=result)
+                return _RouteJSON(result)
+            except LidoLendIntelError as exc:
+                return _RouteJSON({"error": "unanswerable", "message": str(exc)[:200]}, status_code=400)
+            except LidoLendUpstreamError as exc:
+                log.warning(f"lido-lend position upstream: {exc}")
+                return _RouteJSON({"error": "upstream_unavailable",
+                                   "message": "Ethereum RPC or The Graph gateway was unreachable; you were not charged. Retry shortly.",
+                                   "retry_after_seconds": 30}, status_code=502, headers={"Retry-After": "30"})
+            except Exception as exc:
+                log.exception(f"lido-lend position crashed: {address[:42]}")
+                _log_paid_failure(f"lido-lend-position {address[:42]}", exc)
+                return _RouteJSON({"error": "internal_error",
+                                   "message": "Position lookup failed; you were not charged.",
+                                   "retry_after_seconds": 30}, status_code=502)
+
         async def _agent_score_handler(request):
             """$0.02 — Composite 0-100 reputation score for any Base wallet.
 
@@ -11876,6 +12005,8 @@ def build_app():
             _RouteRoute("/uniswap/basis", _uniswap_basis_handler, methods=["POST"]),
             _RouteRoute("/uniswap/traders", _uniswap_traders_handler, methods=["POST"]),
             _RouteRoute("/agent/score", _agent_score_handler, methods=["POST"]),
+            _RouteRoute("/lido-lend", _lido_lend_market_handler, methods=["POST"]),
+            _RouteRoute("/lido-lend/position", _lido_lend_position_handler, methods=["POST"]),
         ], exception_handlers={405: _paid_method_not_allowed})
 
         x402_server = _get_x402_server()
@@ -12449,6 +12580,46 @@ def build_app():
                             input_schema={"type":"object","properties":{"token":{"type":"string"},"chain":{"type":"string"},"limit":{"type":"integer"}},"required":["token"]},
                             body_type="json",
                             output=OutputConfig(example={"token":{"symbol":"WETH"},"venue":{"pair":"USDC/WETH","fee_tier":500},"sample":{"swaps_scanned":200,"unique_wallets":131},"traders":[{"wallet":"0x5b43453f…","buys":3,"sells":10,"volume_usd":222360,"stance":"distributing"}]},schema={"type":"object"}),
+                        )},
+                    ),
+                    "POST /lido-lend": RouteConfig(
+                        accepts=[PaymentOption(scheme="exact", pay_to=X402_WALLET, price="$0.05",
+                            network="eip155:8453", max_timeout_seconds=300,
+                            extra={"name": "USD Coin", "version": "2"})],
+                        description=(
+                            "Lido Lend live market report. POST {}. Lido's WETH/wstETH lending market on "
+                            "Ethereum (Morpho Blue fork) re-computed at the latest block: every borrower's "
+                            "health factor, LTV and liquidation distance, riskiest first (also re-valued at "
+                            "the Chainlink stETH/ETH market price), AdaptiveCurveIrm borrow/supply APY and "
+                            "rate at target, oracle-vs-market gap, controller pause/freeze/supply cap, "
+                            "settlement queue root, recent settlements and 30-day daily history. Lido Lend "
+                            "subgraph + mainnet eth_calls; RPC/gateway outages return 502 and are not charged."
+                        ),
+                        mime_type="application/json",
+                        extensions={**declare_discovery_extension(
+                            input={},
+                            input_schema={"type": "object", "properties": {}},
+                            body_type="json",
+                            output=OutputConfig(example=_A2A_OUTPUT_EXAMPLES["lido-lend"], schema={"type": "object"}),
+                        )},
+                    ),
+                    "POST /lido-lend/position": RouteConfig(
+                        accepts=[PaymentOption(scheme="exact", pay_to=X402_WALLET, price="$0.01",
+                            network="eip155:8453", max_timeout_seconds=300,
+                            extra={"name": "USD Coin", "version": "2"})],
+                        description=(
+                            "Lido Lend position health for one address. POST {address}. Live health factor, "
+                            "LTV, liquidation distance, active/activating/dust collateral with unlock time, "
+                            "settlement-queue status (queue root, next-to-settle, personal target LTV and "
+                            "slices), vault shares, guardian flags and recent events. Unknown address or "
+                            "outage returns 4xx/5xx and is not charged."
+                        ),
+                        mime_type="application/json",
+                        extensions={**declare_discovery_extension(
+                            input={"address": "0x83ddf9b39da1607db2c52fba53d1852e38d18157"},
+                            input_schema={"type": "object", "properties": {"address": {"type": "string", "pattern": "^0x[a-fA-F0-9]{40}$", "description": "Borrower, supplier or vault depositor address."}}, "required": ["address"]},
+                            body_type="json",
+                            output=OutputConfig(example=_A2A_OUTPUT_EXAMPLES["lido-lend/position"], schema={"type": "object"}),
                         )},
                     ),
                     "POST /agent/score": RouteConfig(
@@ -13709,6 +13880,8 @@ def build_app():
             or scope["path"].startswith("/uniswap/")
             or scope["path"].startswith("/onchain-x402/")
             or scope["path"].startswith("/agent/")
+            or scope["path"] == "/lido-lend"
+            or scope["path"].startswith("/lido-lend/")
         ):
             # Forward to the x402 PaymentMiddlewareASGI-wrapped app.
             # The middleware handles: 402 challenge, payment verification,

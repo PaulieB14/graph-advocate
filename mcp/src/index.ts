@@ -152,6 +152,29 @@ const TOOLS = [
     run: (a: any) => call("/polymarket/pnl-quick", { wallet: a.wallet }),
   },
   {
+    name: "lido_lend_market",
+    description:
+      "Lido Lend (Lido's WETH/wstETH lending market on Ethereum) live market report: every " +
+      "borrower's health factor, LTV and liquidation distance (riskiest first), borrow/supply " +
+      "APY, oracle vs Chainlink stETH/ETH gap, pause/freeze/supply cap, settlement queue and " +
+      "30-day history. $0.05 USDC on Base.",
+    inputSchema: { type: "object", properties: {}, required: [] },
+    run: (_a: any) => call("/lido-lend", {}),
+  },
+  {
+    name: "lido_lend_position",
+    description:
+      "Live Lido Lend position for one address: health factor, LTV, liquidation distance, " +
+      "active/activating collateral and unlock time, settlement-queue status and recent events. " +
+      "$0.01 USDC on Base.",
+    inputSchema: {
+      type: "object",
+      properties: { address: { type: "string", description: "EVM address (0x + 40 hex)" } },
+      required: ["address"],
+    },
+    run: (a: any) => call("/lido-lend/position", { address: a.address }),
+  },
+  {
     name: "hyperliquid_trader_score",
     description:
       "Skill score for a Hyperliquid perps trader — win rate, sizing discipline, drawdown. " +

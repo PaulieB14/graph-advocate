@@ -37,6 +37,7 @@ jobs:
           python test_discovery.py
           python test_grounded_caller_json.py
           python test_pinax_paging.py
+          python test_lido_lend.py
 
       - name: Smoke-import server modules
         run: |

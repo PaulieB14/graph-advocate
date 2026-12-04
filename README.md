@@ -48,6 +48,8 @@ All paid calls settle in USDC on Base (`eip155:8453`) through the Coinbase CDP f
 | `POST /` (A2A, `metadata.sender` = your 0x wallet) | 3 full answers/day, then $0.01 | Routed answer + live rows |
 | `POST /route` | $0.01 every call | Live rows + the query that produced them |
 | `POST /ask` | $0.05 | Natural-language Q&A over x402 settlements on Base |
+| `POST /lido-lend` | $0.05 | Lido Lend live market report: every borrower's live health, rates, oracle gap ([docs](docs/lido-lend.mdx)) |
+| `POST /lido-lend/position` | $0.01 | Lido Lend position: live health, LTV, activation, settlement-queue status |
 | `/chat` | Free | The subgraph and GraphQL to run yourself (not the data) |
 | Other paid endpoints | $0.01–$0.10 | Hyperliquid, Polymarket, Kalshi, Uniswap, and agent-score APIs — see [docs](https://docs.graphadvocate.com) or `/llms.txt` |
 
@@ -68,7 +70,7 @@ Identity wallet (ERC-8004 / ENS): `0x575267eED09c338FAE5716A486A7B58A5749A292`. 
 
 ## What it routes
 
-Plain-English questions across 15,500+ subgraphs and Token API / Substreams: Uniswap, Aave, Compound, ENS, Polymarket, Hyperliquid, wallet balances, holders, swaps, and more. Also protocol MCP packages (Aave, Uniswap, Polymarket, lending, Limitless, Predict.fun).
+Plain-English questions across 15,500+ subgraphs and Token API / Substreams: Uniswap, Aave, Compound, Lido Lend, ENS, Polymarket, Hyperliquid, wallet balances, holders, swaps, and more. Also protocol MCP packages (Aave, Uniswap, Polymarket, lending, Limitless, Predict.fun).
 
 ## Repo layout
 

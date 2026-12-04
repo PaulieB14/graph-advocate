@@ -70,7 +70,8 @@ with amount `10000`; refuse anything else.
   `preflight_price` and `check_quota` (free). The package holds no key.
 - **/ask** ($0.05): natural-language Q&A over the x402 payments warehouse on Base (e.g. "top x402 recipients last 30 days").
   It is not a general onchain Q&A endpoint; use `/route` for protocol data.
-- Specialist paid endpoints (Polymarket/Hyperliquid trader scores, Uniswap pre-trade checks, prediction-market spreads):
+- Specialist paid endpoints (Polymarket/Hyperliquid trader scores, Uniswap pre-trade checks, Lido Lend live
+  borrower health via `/lido-lend` ($0.05) and `/lido-lend/position` ($0.01), prediction-market spreads):
   listed with prices at `https://graphadvocate.com/.well-known/x402` and `https://graphadvocate.com/llms.txt`.
 
 ## Safety

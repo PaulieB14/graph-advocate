@@ -102,7 +102,7 @@ def ard_json() -> dict:
                 "displayName": "Graph Advocate x402 API",
                 "type": "application/openapi+json",
                 "url": f"{SITE}/openapi.json",
-                "description": "Pay-per-call onchain data endpoints (USDC on Base via x402): Polymarket, Hyperliquid, Uniswap, Kalshi, agent reputation.",
+                "description": "Pay-per-call onchain data endpoints (USDC on Base via x402): Polymarket, Hyperliquid, Uniswap, Lido Lend, Kalshi, agent reputation.",
                 "representativeQueries": queries[2:],
             },
         ],

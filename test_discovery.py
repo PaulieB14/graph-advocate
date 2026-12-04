@@ -81,7 +81,8 @@ class TestStaticFiles(unittest.TestCase):
 class TestBazaarMetadata(unittest.TestCase):
     PATHS = ["/route", "/tip", "/ask", "/onchain-x402/address", "/polymarket/pnl",
              "/hyperliquid/fills", "/kalshi/consensus-trend", "/kalshi-polymarket/spread",
-             "/predmarket/spread", "/narrative/divergence", "/uniswap/pretrade", "/agent/score"]
+             "/predmarket/spread", "/narrative/divergence", "/uniswap/pretrade", "/agent/score",
+             "/lido-lend", "/lido-lend/position"]
 
     def test_spec_limits_for_every_paid_prefix(self):
         for p in self.PATHS:

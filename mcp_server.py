@@ -92,5 +92,40 @@ def compare_graph_services(use_case: str) -> str:
     return json.dumps(rec, indent=2)
 
 
+@mcp.tool()
+def lido_lend_market() -> str:
+    """
+    Lido Lend (Lido's WETH/wstETH lending market on Ethereum) live market report:
+    every borrower's live health factor, LTV and liquidation distance (riskiest first),
+    AdaptiveCurveIrm borrow/supply APY, oracle vs Chainlink stETH/ETH gap, controller
+    pause/freeze/supply cap, settlement queue, recent settlements and 30-day history.
+    Same data as the paid POST https://graphadvocate.com/lido-lend ($0.05).
+    """
+    import asyncio
+    from lido_lend_intel import lido_lend_market_report
+    try:
+        return json.dumps(asyncio.run(lido_lend_market_report()), indent=2)
+    except Exception as exc:
+        return json.dumps({"error": type(exc).__name__, "message": str(exc)[:200]})
+
+
+@mcp.tool()
+def lido_lend_position(address: str) -> str:
+    """
+    Live Lido Lend position for one address: health factor, LTV, liquidation distance,
+    active/activating collateral and unlock time, settlement-queue status and recent events.
+    Same data as the paid POST https://graphadvocate.com/lido-lend/position ($0.01).
+
+    Args:
+        address: EVM address (0x + 40 hex).
+    """
+    import asyncio
+    from lido_lend_intel import lido_lend_position as _pos
+    try:
+        return json.dumps(asyncio.run(_pos(address)), indent=2)
+    except Exception as exc:
+        return json.dumps({"error": type(exc).__name__, "message": str(exc)[:200]})
+
+
 if __name__ == "__main__":
     mcp.run()
