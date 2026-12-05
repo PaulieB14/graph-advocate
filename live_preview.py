@@ -110,6 +110,10 @@ _ADDRESS_RE = re.compile(r"0x[0-9a-f]{2,}")
 _UNI_INTENT_RE = re.compile(r"\b(top|biggest|largest|most|best|highest|rank\w*|volume|pools?|liquid\w*)\b")
 _UNI_TVL_RE = re.compile(r"\btvl\b|total value locked|\bliquidity\b|\blocked\b")
 _UNI_OTHER_VERSION_RE = re.compile(r"\bv(2|4)\b|\buniswap\s*(2|4)\b")
+_UNI_VOLUME_RE = re.compile(r"\bvolumes?\b|\btrad(ed|ing)\b")
+# A "by volume" question that does NOT say all-time/lifetime is answered with 24h volume (see _uniswap).
+_UNI_LIFETIME_RE = re.compile(
+    r"\ball[- ]?time\b|\blifetime\b|\bcumulative\b|\bsince (launch|inception|creation|genesis)\b|\bever\b|\bhistoric\w*\b")
 _AAVE_INTENT_RE = re.compile(r"\b(top|biggest|largest|markets?|reserves?|tvl|supply|deposits?|borrow\w*|total value|rank\w*)\b")
 _AAVE_USER_RE = re.compile(r"health factor|\bhf\b|my (position|wallet)")
 _COMPOUND_INTENT_RE = _AAVE_INTENT_RE
@@ -135,6 +139,13 @@ def _iso(ts: Any) -> str | None:
         return None
 
 
+def _day(ts: Any) -> str | None:
+    try:
+        return time.strftime("%Y-%m-%d", time.gmtime(int(ts)))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def _raw(value: Any, places: int = 2) -> str | None:
     return numfmt.round_decimal(value, places)
 
@@ -150,6 +161,26 @@ def _rows_uniswap_pools(data: dict) -> list[dict]:
             "tvl_usd": numfmt.format_usd(p.get("totalValueLockedUSD")),
             "pool_id": p.get("id"),
             "raw": {"volumeUSD": _raw(p.get("volumeUSD")), "totalValueLockedUSD": _raw(p.get("totalValueLockedUSD"))},
+        })
+    return out
+
+
+def _rows_uniswap_day_pools(data: dict) -> list[dict]:
+    """poolDayDatas rows (one UTC day) -> pool rows ranked by that day's volume, lifetime kept for context."""
+    out = []
+    for i, d in enumerate(data.get("poolDayDatas") or [], 1):
+        p = d.get("pool") or {}
+        t0 = (p.get("token0") or {}).get("symbol") or "?"
+        t1 = (p.get("token1") or {}).get("symbol") or "?"
+        out.append({
+            "rank": i, "pool": f"{t0}/{t1}", "fee": numfmt.format_fee_tier(p.get("feeTier")),
+            "volume_usd_24h": numfmt.format_usd(d.get("volumeUSD")),
+            "volume_usd_lifetime": numfmt.format_usd(p.get("volumeUSD")),
+            "tvl_usd": numfmt.format_usd(p.get("totalValueLockedUSD")),
+            "day": _day(d.get("date")),
+            "pool_id": p.get("id"),
+            "raw": {"volumeUSD_24h": _raw(d.get("volumeUSD")), "volumeUSD_lifetime": _raw(p.get("volumeUSD")),
+                    "totalValueLockedUSD": _raw(p.get("totalValueLockedUSD"))},
         })
     return out
 
@@ -209,9 +240,15 @@ def _rows_polymarket_global(data: dict) -> list[dict]:
 # --------------------------------------------------------------------------
 
 def _spec(sid: str, name: str, network: str, query: str, rows: Callable[[dict], list[dict]],
-          scope: str, note_extra: str = "") -> dict:
+          scope: str, note_extra: str = "", *, window: str | None = None,
+          fallback: Callable[[], dict | None] | None = None) -> dict:
     return {"subgraph_id": sid, "name": name, "network": network, "query": query,
-            "rows": rows, "scope": scope, "note_extra": note_extra}
+            "rows": rows, "scope": scope, "note_extra": note_extra, "window": window, "fallback": fallback}
+
+
+def last_complete_utc_day(now: float | None = None) -> int:
+    """Unix start of the most recent COMPLETE UTC day (what poolDayDatas.date holds)."""
+    return (int(now if now is not None else time.time()) // 86400 - 1) * 86400
 
 
 def _uniswap(low: str, n: int = TOP_N) -> dict | None:
@@ -230,12 +267,44 @@ def _uniswap(low: str, n: int = TOP_N) -> dict | None:
             _rows_uniswap_pools, f"Top Uniswap V3 pools on {chain.capitalize()} by TVL (total value locked, USD)",
             "Ranked by current total value locked. Only pools with >$1B lifetime volume are ranked: the raw TVL "
             "ranking is dominated by spam/fake-token pools with absurd TVL. Volume shown is cumulative, not 24h.")
+    def _lifetime() -> dict:
+        return _spec(
+            sid, name, chain,
+            "{ _meta { block { number timestamp } } pools(first: %d, orderBy: volumeUSD, orderDirection: desc) "
+            "{ id feeTier volumeUSD totalValueLockedUSD token0 { symbol } token1 { symbol } } }" % n,
+            _rows_uniswap_pools, f"Top Uniswap V3 pools on {chain.capitalize()} by lifetime volume (USD)",
+            "Volume is cumulative since pool creation, not 24h.")
+
+    if _UNI_LIFETIME_RE.search(low) or not _UNI_VOLUME_RE.search(low):
+        return _lifetime()
+    # Default for "by volume": 24h volume. The V3 subgraphs' daily snapshot (poolDayDatas) is the only way to
+    # rank by recent volume in one query; `pools.volumeUSD` is cumulative and just ranks the oldest pools.
+    day = last_complete_utc_day()
+    day_s = _day(day)
     return _spec(
         sid, name, chain,
-        "{ _meta { block { number timestamp } } pools(first: %d, orderBy: volumeUSD, orderDirection: desc) "
-        "{ id feeTier volumeUSD totalValueLockedUSD token0 { symbol } token1 { symbol } } }" % n,
-        _rows_uniswap_pools, f"Top Uniswap V3 pools on {chain.capitalize()} by lifetime volume (USD)",
-        "Volume is cumulative since pool creation, not 24h.")
+        "{ _meta { block { number timestamp } } poolDayDatas(first: %d, orderBy: volumeUSD, orderDirection: desc, "
+        "where: { date: %d, pool_: { volumeUSD_gt: \"1000000000\" } }) "
+        "{ date volumeUSD pool { id feeTier volumeUSD totalValueLockedUSD token0 { symbol } token1 { symbol } } } }" % (n, day),
+        _rows_uniswap_day_pools,
+        f"Top Uniswap V3 pools on {chain.capitalize()} by 24h volume (USD), last complete UTC day {day_s}",
+        f"Ranked by volume_usd_24h: each pool's volume over the last complete UTC day ({day_s}, 00:00-24:00 UTC) from "
+        "the subgraph's daily snapshot, not a rolling 24-hour window. volume_usd_lifetime is cumulative since pool "
+        "creation, shown for context only. Only pools with >$1B lifetime volume are ranked (spam-pool guard). "
+        "Ask for 'all-time' or 'lifetime' volume to rank by lifetime volume instead.",
+        window="24h", fallback=_lifetime)
+
+
+def is_volume_24h_request(text: str | None) -> bool:
+    """True when live_preview will answer this question with the 24h-volume ranking."""
+    if not text or not enabled():
+        return False
+    import free_preview as fp
+    low = text.lower()
+    if fp._match_topic(low)[0] != "uniswap":
+        return False
+    spec = _uniswap(low)
+    return bool(spec and spec.get("window") == "24h")
 
 
 def _aave(low: str, n: int = TOP_N) -> dict | None:
@@ -408,6 +477,14 @@ def build(topic: str, low_text: str, price: str = "$0.01", *, n: int = TOP_N, pa
                                          PAID_TIMEOUT_S if paid else TIMEOUT_S)
         if not data:
             return None
+        if spec.get("fallback") and not spec["rows"](data):
+            # e.g. the daily snapshot for the last complete day is not indexed yet: answer with the lifetime
+            # ranking (clearly labelled) rather than nothing.
+            spec = spec["fallback"]()
+            data, cached, at = _cached_fetch(spec["subgraph_id"], spec["query"],
+                                             PAID_TIMEOUT_S if paid else TIMEOUT_S)
+            if not data:
+                return None
         meta_block = ((data.get("_meta") or {}).get("block") or {})
         try:
             ts = int(meta_block.get("timestamp"))

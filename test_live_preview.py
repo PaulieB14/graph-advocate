@@ -28,6 +28,29 @@ UNI_DATA = {
     ],
 }
 
+def time_day(ts):
+    return __import__('time').strftime('%Y-%m-%d', __import__('time').gmtime(ts))
+
+
+_DAY = (int(__import__('time').time()) // 86400 - 1) * 86400
+UNI_DAY_DATA = {
+    "_meta": {"block": {"number": 26565163, "timestamp": _NOW_TS}},
+    "poolDayDatas": [
+        {"date": _DAY, "volumeUSD": "325008645.1878672648130568704263844",
+         "pool": {"id": "0x8ad5", "feeTier": "3000", "volumeUSD": "90843844704.41122424828637976363909",
+                  "totalValueLockedUSD": "258992742.8547326949040855878007358",
+                  "token0": {"symbol": "USDC"}, "token1": {"symbol": "WETH"}}},
+        {"date": _DAY, "volumeUSD": "215406780.7356844145461923285092292",
+         "pool": {"id": "0x4585", "feeTier": "500", "volumeUSD": "100696018308.5447673886885341192459",
+                  "totalValueLockedUSD": "57382422.89736235840855880753042944",
+                  "token0": {"symbol": "WBTC"}, "token1": {"symbol": "WETH"}}},
+        {"date": _DAY, "volumeUSD": "177403270.1054401347779058659291921",
+         "pool": {"id": "0x88e6", "feeTier": "500", "volumeUSD": "611863920295.0682613360257275512103",
+                  "totalValueLockedUSD": "285630220.6778761301674434811393139",
+                  "token0": {"symbol": "USDC"}, "token1": {"symbol": "WETH"}}},
+    ],
+}
+
 
 class TestNumfmt(unittest.TestCase):
     def test_format_usd(self):
@@ -78,7 +101,7 @@ class LiveBase(unittest.TestCase):
 class TestLivePreview(LiveBase):
     def test_uniswap_live_rows_formatted(self):
         with mock.patch.object(lp, "_fetch", return_value=UNI_DATA) as f:
-            prev = fp.build("top Uniswap V3 pools on Ethereum by volume", "t1")
+            prev = fp.build("top Uniswap V3 pools on Ethereum by all-time volume", "t1")
         self.assertEqual(f.call_count, 1)
         lv = prev["live_preview"]
         self.assertEqual(lv["row_count"], 3)
@@ -110,12 +133,66 @@ class TestLivePreview(LiveBase):
         self.assertIn("TVL", lv["scope"])
         self.assertNotIn("volume", lv["scope"])
         with mock.patch.object(lp, "_fetch", return_value=UNI_DATA):
-            vol = fp.build("top Uniswap V3 pools on Ethereum by volume", "tvl2")
+            vol = fp.build("top Uniswap V3 pools on Ethereum by lifetime volume", "tvl2")
         self.assertIn("orderBy: volumeUSD", vol["live_preview"]["query"])
         self.assertIn("lifetime volume", vol["live_preview"]["scope"])
 
+    def test_uniswap_by_volume_defaults_to_24h(self):
+        with mock.patch.object(lp, "_fetch", return_value=UNI_DAY_DATA) as f:
+            prev = fp.build("top Uniswap V3 pools on Ethereum by volume", "d1")
+        self.assertEqual(f.call_count, 1)
+        lv = prev["live_preview"]
+        q = lv["query"]
+        self.assertIn("poolDayDatas(first: 3, orderBy: volumeUSD", q)
+        self.assertIn("date: %d" % _DAY, q)
+        self.assertIn("volumeUSD_gt", q)  # spam-pool guard
+        self.assertIn("24h volume", lv["scope"])
+        self.assertIn("not a rolling 24-hour window", lv["note"])
+        r0 = lv["rows"][0]
+        self.assertEqual(r0["pool"], "USDC/WETH")
+        self.assertEqual(r0["fee"], "0.3%")
+        self.assertEqual(r0["volume_usd_24h"], "$325.01M")
+        self.assertEqual(r0["volume_usd_lifetime"], "$90.84B")  # lifetime kept as its own column
+        self.assertEqual(r0["tvl_usd"], "$258.99M")
+        self.assertEqual(r0["day"], time_day(_DAY))
+        self.assertEqual(r0["raw"]["volumeUSD_24h"], "325008645.19")
+        self.assertEqual([r["rank"] for r in lv["rows"]], [1, 2, 3])
+        self.assertEqual(lv["source"]["subgraph_id"], lp.UNI_V3_ETH)
+
+    def test_uniswap_lifetime_wording_keeps_lifetime_ranking(self):
+        for q in ("top Uniswap V3 pools on Ethereum by all-time volume",
+                  "uniswap v3 pools by lifetime volume", "biggest uniswap v3 pools",
+                  "uniswap v3 pools by cumulative volume"):
+            spec = lp._uniswap(q.lower())
+            self.assertIsNone(spec["window"], q)
+            self.assertIn("pools(first", spec["query"], q)
+            self.assertIn("lifetime volume", spec["scope"], q)
+
+    def test_24h_applies_to_base_but_not_tvl(self):
+        self.assertEqual(lp._uniswap("top uniswap v3 pools on base by volume")["window"], "24h")
+        self.assertIsNone(lp._uniswap("uniswap v3 pools by tvl")["window"])
+        self.assertTrue(lp.is_volume_24h_request("Top Uniswap V3 pools on Ethereum by volume"))
+        self.assertFalse(lp.is_volume_24h_request("top uniswap v3 pools by all-time volume"))
+        self.assertFalse(lp.is_volume_24h_request("aave v3 markets by tvl"))
+
+    def test_24h_empty_snapshot_falls_back_to_labelled_lifetime(self):
+        empty = {"_meta": UNI_DATA["_meta"], "poolDayDatas": []}
+        with mock.patch.object(lp, "_fetch", side_effect=[empty, UNI_DATA]) as f:
+            prev = fp.build("top Uniswap V3 pools on Ethereum by volume", "d2")
+        self.assertEqual(f.call_count, 2)
+        lv = prev["live_preview"]
+        self.assertIn("lifetime volume", lv["scope"])
+        self.assertNotIn("volume_usd_24h", lv["rows"][0])
+        self.assertEqual(lv["rows"][0]["volume_usd_lifetime"], "$609.17B")
+
+    def test_24h_gateway_failure_does_not_double_fetch(self):
+        with mock.patch.object(lp, "_fetch", return_value=None) as f:
+            prev = fp.build("top Uniswap V3 pools on Ethereum by volume", "d3")
+        self.assertEqual(f.call_count, 1)
+        self.assertNotIn("live_preview", prev)
+
     def test_cache_avoids_second_gateway_call(self):
-        with mock.patch.object(lp, "_fetch", return_value=UNI_DATA) as f:
+        with mock.patch.object(lp, "_fetch", return_value=UNI_DAY_DATA) as f:
             a = fp.build("top Uniswap V3 pools on Ethereum by volume", "c1")
             b = fp.build("biggest uniswap v3 pools by volume", "c2")
         self.assertEqual(f.call_count, 1)

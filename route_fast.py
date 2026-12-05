@@ -9,6 +9,9 @@ Design (no env changes, no price changes):
   * Finished answers are cached for CACHE_TTL_S, and a still-running task is joined
     (not restarted) by an identical retry, so a retry is instant and costs no second
     model call.
+  * The verified live-rows fetch runs in parallel with the model (get_rec_or_live): if the model
+    has not answered FASTPATH_WAIT_S after the request started and live rows are ready, they are
+    served right away instead of waiting out LLM_SOFT_TIMEOUT_S.
   * On timeout the handler serves a deterministic fallback built from verified live
     rows (live_preview.build_paid) when the topic has one; otherwise it answers
     HTTP 503 + Retry-After. The x402 middleware only settles 2xx responses, so a 503
@@ -30,6 +33,9 @@ log = logging.getLogger("graph-advocate")
 
 LLM_SOFT_TIMEOUT_S = float(os.environ.get("GA_ROUTE_LLM_TIMEOUT_S", "8"))
 LLM_GRACE_S = float(os.environ.get("GA_ROUTE_LLM_GRACE_S", "5"))
+# Total time (from request start) the model gets before verified live rows are served instead, when those rows are ready.
+# Capped by LLM_SOFT_TIMEOUT_S, so the model never gets less than this when it is the faster path.
+FASTPATH_WAIT_S = float(os.environ.get("GA_ROUTE_FASTPATH_WAIT_S", "3"))
 CACHE_TTL_S = 600.0
 _MAX_ENTRIES = 100
 
@@ -95,6 +101,47 @@ async def get_rec(key: str, compute: Callable[[], dict],
     except asyncio.TimeoutError:
         task.add_done_callback(_swallow)  # never log "exception never retrieved"
         return None, "timeout"
+
+
+async def get_rec_or_live(key: str, compute: Callable[[], dict],
+                          live_fn: Callable[[], dict | None] | None) -> tuple[dict | None, str, dict | None]:
+    """Run the model step and the verified live-rows fetch IN PARALLEL.
+
+    Returns (rec, source, live):
+      * model answer in time           -> (rec, "cache"|"fresh", live-or-None)   [unchanged behaviour]
+      * model slow, live rows ready    -> (None, "timeout", live)  FASTPATH_WAIT_S after the request started
+      * model slow, no live rows       -> (None, "timeout", None)  after LLM_SOFT_TIMEOUT_S (caller decides 503 / grace)
+    The model task is never cancelled: it keeps running and fills the cache for the caller's retry.
+    `live` is whatever the live fetch had produced when we returned (None if not finished or unavailable).
+    """
+    def _safe_live() -> dict | None:
+        try:
+            return live_fn()
+        except Exception:
+            log.exception("route live-rows fetch failed")
+            return None
+
+    started = time.monotonic()
+    live_task = asyncio.ensure_future(asyncio.to_thread(_safe_live)) if live_fn else None
+    rec_task = asyncio.ensure_future(get_rec(key, compute))  # waits at most LLM_SOFT_TIMEOUT_S itself
+    if live_task is not None:
+        await asyncio.wait({rec_task, live_task}, return_when=asyncio.FIRST_COMPLETED)
+        if not rec_task.done() and live_task.done() and live_task.result():
+            left = max(0.0, min(FASTPATH_WAIT_S, LLM_SOFT_TIMEOUT_S) - (time.monotonic() - started))
+            await asyncio.wait({rec_task}, timeout=left)
+            if not rec_task.done():
+                # rec_task is left running (get_rec's own timeout will reap it); the model task itself is shielded.
+                rec_task.add_done_callback(_swallow)
+                return None, "timeout", live_task.result()
+    rec, src = await rec_task
+    live = live_task.result() if (live_task is not None and live_task.done()) else None
+    if rec is None and live_task is not None and not live_task.done():
+        # model timed out and the live fetch is still going: give it a moment (it has its own 8s timeout).
+        try:
+            live = await asyncio.wait_for(asyncio.shield(live_task), LLM_GRACE_S)
+        except asyncio.TimeoutError:
+            live = None
+    return rec, src, live
 
 
 def _swallow(t: "asyncio.Task") -> None:

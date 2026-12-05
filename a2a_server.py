@@ -10236,25 +10236,25 @@ def build_app():
                 import route_fast as _rf
                 _premium = bool(req_data.get("premium"))
                 _rkey = _rf.cache_key(user_text, _premium)
-                rec, _src = await _rf.get_rec(
+                # Model step and the verified live-rows fetch run IN PARALLEL: if the model
+                # is slow, the buyer gets the live rows after FASTPATH_WAIT_S (or the soft
+                # timeout when no rows are ready) instead of paying the full wait first.
+                # A model answer that lands in time is used exactly as before.
+                import live_preview as _lp0
+                _want_live = bool(req_data.get("execute", True))
+                rec, _src, _live = await _rf.get_rec_or_live(
                     _rkey,
                     lambda: ask_graph_advocate(
                         user_text, requesting_agent="x402-paid",
-                        priority=True, premium=_premium)[0])
+                        priority=True, premium=_premium)[0],
+                    (lambda: _lp0.build_paid(user_text)) if _want_live else None)
                 _fast_path = False
                 if rec is None:
-                    _live = None
-                    if req_data.get("execute", True):
-                        try:
-                            import live_preview as _lp0
-                            _live = await asyncio.to_thread(_lp0.build_paid, user_text)
-                        except Exception:
-                            log.exception("X402-ROUTE fast-path live rows failed")
                     if _live:
                         rec = _rf.fallback_rec(_live, user_text)
                         rec["result"] = _live
                         _fast_path = True
-                        log.warning(f"X402-ROUTE llm slow (>{_rf.LLM_SOFT_TIMEOUT_S}s): served live-rows fast path for: {user_text[:60]}")
+                        log.warning(f"X402-ROUTE llm slow: served live-rows fast path (model still running) for: {user_text[:60]}")
                     else:
                         # No verified fast path for this topic: give the model a few
                         # more seconds (joining the same task), still inside a typical
@@ -10307,10 +10307,16 @@ def build_app():
                 if req_data.get("execute", True) and not _fast_path:
                     try:
                         from subgraph_exec import build_result_block
-                        _res = build_result_block(rec.get("executed"))
+                        import live_preview as _lp
+                        _res = None
+                        if _lp.is_volume_24h_request(user_text):
+                            # "top pools by volume" with no all-time wording: serve the verified
+                            # 24h ranking (lifetime kept as a column), not the model's lifetime query.
+                            _res = _live or await asyncio.to_thread(_lp.build_paid, user_text)
                         if _res is None:
-                            import live_preview as _lp
-                            _res = await asyncio.to_thread(_lp.build_paid, user_text)
+                            _res = build_result_block(rec.get("executed"))
+                        if _res is None:
+                            _res = _live or await asyncio.to_thread(_lp.build_paid, user_text)
                         if _res:
                             rec["result"] = _res
                     except Exception:
