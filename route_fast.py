@@ -158,13 +158,15 @@ def fallback_rec(live: dict, user_text: str) -> dict:
     rec: dict[str, Any] = {
         "recommendation": f"{src.get('name') or 'The Graph subgraph'} (subgraph)",
         "reason": (
-            f"{live.get('scope') or 'Live rows'} - served directly from the verified "
-            f"{src.get('name') or 'subgraph'} query, because the full routing analysis "
-            "was slow. Re-send the same request in a minute for the full routing answer."
+            f"{live.get('scope') or 'Live rows'}. These rows are already live, verified data. "
+            "The full routing answer is still computing in the background. "
+            "Repeating this request is a new paid call at the same price; "
+            f"within {int(CACHE_TTL_S)}s the finished answer is served instantly from cache."
         ),
         "confidence": "medium",
         "alternatives": [],
         "fast_path": True,
+        "full_answer_cached_for_s": int(CACHE_TTL_S),
     }
     if sid and live.get("query"):
         rec["query_ready"] = {"tool": "execute_query_by_subgraph_id",

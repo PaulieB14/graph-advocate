@@ -127,6 +127,11 @@ class TestPaidRouteResult(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text[:300])
         d = r.json()
         self.assertTrue(d["fast_path"])
+        self.assertIn("These rows are already live, verified data", d["reason"])
+        self.assertIn("new paid call at the same price", d["reason"])
+        self.assertIn(f"within {int(__import__('route_fast').CACHE_TTL_S)}s", d["reason"])
+        self.assertNotIn("Re-send", d["reason"])
+        self.assertEqual(d["full_answer_cached_for_s"], int(__import__("route_fast").CACHE_TTL_S))
         self.assertEqual(d["result"]["rows"][0]["volume_usd_lifetime"], "$609.17B")
         self.assertEqual(d["query_ready"]["args"]["subgraph_id"], lp.UNI_V3_ETH)
 
@@ -173,6 +178,11 @@ class TestPaidRouteResult(unittest.TestCase):
         self.assertLess(took, 2.0)  # did not wait out the soft timeout (or the 3s model)
         d = r.json()
         self.assertTrue(d["fast_path"])
+        self.assertIn("These rows are already live, verified data", d["reason"])
+        self.assertIn("new paid call at the same price", d["reason"])
+        self.assertIn(f"within {int(__import__('route_fast').CACHE_TTL_S)}s", d["reason"])
+        self.assertNotIn("Re-send", d["reason"])
+        self.assertEqual(d["full_answer_cached_for_s"], int(__import__("route_fast").CACHE_TTL_S))
         row = d["result"]["rows"][0]
         self.assertEqual(row["volume_usd_24h"], "$325.01M")
         self.assertEqual(row["volume_usd_lifetime"], "$90.84B")
@@ -245,6 +255,33 @@ class TestPaidRouteResult(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class TestFallbackRecCopy(unittest.TestCase):
+    def test_reason_is_accurate_and_exposes_cache_ttl(self):
+        import route_fast
+        live = {"scope": "Top Uniswap V3 pools on Ethereum by 24h volume (USD), last complete UTC day 2026-12-04",
+                "source": {"subgraph_id": "5zvR82QoaXYFyDEKLZ9t6v9adgnptxYpKpSbxtgVENFV",
+                           "name": "Uniswap V3 Ethereum", "network": "ethereum"},
+                "query": "{ pools { id } }"}
+        rec = route_fast.fallback_rec(live, "top Uniswap V3 pools on Ethereum by volume")
+        self.assertTrue(rec["fast_path"])
+        self.assertEqual(rec["full_answer_cached_for_s"], 600)
+        self.assertEqual(rec["full_answer_cached_for_s"], int(route_fast.CACHE_TTL_S))
+        reason = rec["reason"]
+        self.assertTrue(reason.startswith(live["scope"]))
+        self.assertIn("These rows are already live, verified data", reason)
+        self.assertIn("still computing in the background", reason)
+        self.assertIn("new paid call at the same price", reason)
+        self.assertIn("within 600s the finished answer is served instantly from cache", reason)
+        self.assertNotIn("Re-send", reason)
+        self.assertNotIn("in a minute", reason)
+        # existing fields stay in place
+        self.assertIn("recommendation", rec)
+        self.assertEqual(rec["confidence"], "medium")
+        self.assertEqual(rec["alternatives"], [])
+        self.assertEqual(rec["query_ready"]["args"]["subgraph_id"], live["source"]["subgraph_id"])
 
 
 class PaidRowsFormatLeafFields(unittest.TestCase):
