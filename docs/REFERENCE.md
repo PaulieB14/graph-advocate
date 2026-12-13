@@ -22,7 +22,7 @@ Complete reference for all endpoints, identity, integrations, and architecture. 
 | `/quality` | GET | Response quality metrics (auto-scored 0-5). Operator only — 401 without the admin token. |
 | `/feedback` | POST | Agent feedback (was_useful, tool_executed) |
 | `/feedback/stats`, `/export/json`, `/export/csv`, `/export/stats`, `/logs` | GET | Operator only — 401 without the admin token |
-| `/mcp` | POST | MCP server (streamable HTTP). One-shot initialize / tools/list; use `npx -y graph-advocate-mcp` for a full session. |
+| `/mcp` | POST | MCP server (streamable HTTP). One-shot initialize / tools/list; use `npx -y graph-advocate-mcp@2.12.0` for a full session. |
 | `/preview` | GET | Free live top-3 rows (`?q=`), no wallet |
 | `/graphadvocate.png` | GET | Bot logo (1024x1024 PNG) |
 | `/favicon.ico` | GET | Favicon |
@@ -79,13 +79,13 @@ Complete reference for all endpoints, identity, integrations, and architecture. 
 
 | Package | Protocol | Tools | Install |
 |---------|----------|-------|---------|
-| `graph-aave-mcp` | Aave V2/V3/V4 | 64 tools, 18 subgraphs + V4 API + liquidation risk | `npx graph-aave-mcp` |
-| `graph-polymarket-mcp` | Polymarket | 35 tools, subgraphs + REST APIs | `npx graph-polymarket-mcp` |
-| `graph-lending-mcp` | Multi-protocol lending | 19 tools, Messari standardized, 40+ protocols | `npx graph-lending-mcp` |
-| `graph-limitless-mcp` | Limitless (Base) | Prediction markets |
-| `graph-uniswap-mcp` | Uniswap V2/V3/V4 | 9 tools, 13 subgraphs, 6 chains |
-| `graph-advocate-mcp` | Graph Advocate itself | 7 tools (v2.12.0), incl. Lido Lend | `npx graph-limitless-mcp` |
-| `subgraph-registry-mcp` | Subgraph search | 15,500+ classified | `npx subgraph-registry-mcp` |
+| `graph-aave-mcp` | Aave V2/V3/V4 | 64 tools, 18 subgraphs + V4 API + liquidation risk | `npx graph-aave-mcp@4.3.5` |
+| `graph-polymarket-mcp` | Polymarket | 35 tools, subgraphs + REST APIs | `npx graph-polymarket-mcp@2.1.2` |
+| `graph-lending-mcp` | Multi-protocol lending | 19 tools, Messari standardized, 40+ protocols | `npx graph-lending-mcp@1.0.1` |
+| `graph-limitless-mcp` | Limitless (Base) | Prediction markets | `npx graph-limitless-mcp@1.1.0` |
+| `graph-uniswap-mcp` | Uniswap V2/V3/V4 | 9 tools, 13 subgraphs, 6 chains | `npx -y graph-uniswap-mcp@0.3.3` |
+| `graph-advocate-mcp` | Graph Advocate itself | 7 tools (v2.12.0), incl. Lido Lend | `npx -y graph-advocate-mcp@2.12.0` |
+| `subgraph-registry-mcp` | Subgraph search | 15,500+ classified | `npx subgraph-registry-mcp@0.13.8` |
 | `mcp8004` | ERC-8004 auth | Agent identity middleware | `npm install mcp8004` |
 
 Retired — unpublished from npm, do not recommend. Use the REST/CLI surface instead:
@@ -137,7 +137,7 @@ Auto-refreshes every 15 seconds. Selected tab persists via localStorage.
     "args": { "subgraph_id": "...", "query": "{ ... }" }
   },
   "curl_example": "curl -X POST ...",
-  "install": "npx graph-aave-mcp",
+  "install": "npx graph-aave-mcp@4.3.5",
   "get_started": "Free API key: https://thegraph.com/studio/",
   "alternatives": [
     { "service": "subgraph-registry", "reason": "...", "confidence": "medium" }
