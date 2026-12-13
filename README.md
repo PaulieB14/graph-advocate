@@ -15,7 +15,7 @@ Ask a blockchain data question in plain English. Get live rows and the working G
 
 **[Docs](https://docs.graphadvocate.com)** · [Live site](https://graphadvocate.com) · [Dashboard](https://graphadvocate.com/dashboard) · [Chat](https://graphadvocate.com/chat) · [Agent card](https://graphadvocate.com/.well-known/agent-card.json) · [llms.txt](https://graphadvocate.com/llms.txt)
 
-`npx skills add PaulieB14/graph-advocate` · `npx -y graph-advocate-mcp`
+`npx skills add PaulieB14/graph-advocate` · `npx -y graph-advocate-mcp@2.12.0`
 
 </div>
 
@@ -61,7 +61,7 @@ Pay with any x402 client (`x402-fetch`, `x402` for Python). The 402 body include
 |----------|-------------|
 | **HTTP** | `GET /preview`, `POST /route` |
 | **A2A** | `POST /` — JSON-RPC 2.0 `message/send` |
-| **MCP** | `POST /mcp` (streamable HTTP) or `npx -y graph-advocate-mcp` |
+| **MCP** | `POST /mcp` (streamable HTTP) or `npx -y graph-advocate-mcp@2.12.0` |
 | **Skill** | `npx skills add PaulieB14/graph-advocate` |
 | **x402** | USDC on Base; payTo is in the 402 `payTo` field, not the identity wallet |
 | **ERC-8004** | Agent #41034 on Base, #734 on Arbitrum · `graphadvocate.eth` |

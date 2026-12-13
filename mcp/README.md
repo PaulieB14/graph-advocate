@@ -7,7 +7,7 @@ Graph Advocate routes a question to the right service across **15,500+ subgraphs
 ## Install
 
 ```bash
-npx graph-advocate-mcp
+npx graph-advocate-mcp@2.12.0
 ```
 
 Claude Desktop / Claude Code (`claude_desktop_config.json` or `.mcp.json`):
@@ -17,7 +17,7 @@ Claude Desktop / Claude Code (`claude_desktop_config.json` or `.mcp.json`):
   "mcpServers": {
     "graph-advocate": {
       "command": "npx",
-      "args": ["-y", "graph-advocate-mcp"],
+      "args": ["-y", "graph-advocate-mcp@2.12.0"],
       "env": { "GRAPH_ADVOCATE_SENDER": "0xYourWallet" }
     }
   }

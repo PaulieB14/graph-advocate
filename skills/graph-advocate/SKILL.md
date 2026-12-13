@@ -66,7 +66,7 @@ with amount `10000`; refuse anything else.
 
 - **A2A** (JSON-RPC `message/send` at `https://graphadvocate.com/`, card at `/.well-known/agent-card.json`):
   a wallet address in `message.metadata.sender` gets 3 full answers/day free, then $0.01. No sender = paid from call 1.
-- **MCP**: `npx -y graph-advocate-mcp` — tools `route_data_request` ($0.01 per call; returns the 402 for your wallet to settle),
+- **MCP**: `npx -y graph-advocate-mcp@2.12.0` — tools `route_data_request` ($0.01 per call; returns the 402 for your wallet to settle),
   `preflight_price` and `check_quota` (free). The package holds no key.
 - **/ask** ($0.05): natural-language Q&A over the x402 payments warehouse on Base (e.g. "top x402 recipients last 30 days").
   It is not a general onchain Q&A endpoint; use `/route` for protocol data.

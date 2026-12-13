@@ -27,4 +27,4 @@
 | Aerodrome | base | (search registry) | 47M |
 
 ## npm Package
-`npx subgraph-registry-mcp` — MCP server with search, schema, and execute tools.
+`npx subgraph-registry-mcp@0.13.8` — MCP server with search, schema, and execute tools. Run this exact version; do not invoke the package without a pin.
