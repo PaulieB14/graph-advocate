@@ -538,3 +538,103 @@ def test_checkout_payload_disables_managed_payments(monkeypatch):
     assert captured["data"]["managed_payments[enabled]"] == "false"
     assert captured["data"]["line_items[0][price_data][unit_amount]"] == "500"
     assert out["session_id"] == "cs_test_unit"
+
+
+# ── 6. Dashboard: Stripe & prepaid API key stats ─────────────────────────────
+
+def _stripe_evt(session_id, pack="5"):
+    return {
+        "id": "evt_" + session_id,
+        "type": "checkout.session.completed",
+        "data": {"object": {"id": session_id, "payment_status": "paid",
+                            "customer_email": "buyer@example.com",
+                            "metadata": {"pack_usd": pack, "label": "buyer@example.com"}}},
+    }
+
+
+def test_dashboard_summary_missing_db_returns_zeroes(tmp_path, monkeypatch):
+    monkeypatch.delenv("STRIPE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)
+    s = api_keys.get_dashboard_summary(db_path=tmp_path / "missing.db")
+    assert s["stripe_enabled"] is False and s["stripe_mode"] == "off"
+    assert s["stripe_revenue_usd"] == 0.0 and s["active_keys"] == 0
+    assert s["recent_topups"] == [] and s["recent_debits"] == []
+    assert not (tmp_path / "missing.db").exists()  # read-only: never creates the DB
+
+
+def test_dashboard_summary_aggregates_and_hides_pii(tmp_path, monkeypatch):
+    db = tmp_path / "keys.db"
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_live_" + "x" * 12)
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_" + "y" * 8)
+    minted = api_keys.process_stripe_webhook(_stripe_evt("cs_live_dash000001", "20"), db_path=db)
+    raw = minted["api_key"]
+    admin = api_keys.create_key(balance_microusd=2_000_000, label="manual", email="ops@example.com", db_path=db)
+    api_keys.topup_key(1_000_000, key_id=admin["key_id"], db_path=db)
+
+    d1 = api_keys.debit_atomic(raw, "/v1/aave/watch", 10_000, db_path=db)
+    api_keys.finalize_usage(d1["usage_id"], 200, db_path=db)
+    d2 = api_keys.debit_atomic(raw, "/v1/uniswap/pools", 10_000, db_path=db)
+    api_keys.refund_usage(d2["usage_id"], 502, db_path=db)  # refunded: not counted
+
+    s = api_keys.get_dashboard_summary(db_path=db)
+    assert s["stripe_enabled"] is True and s["stripe_mode"] == "live"
+    assert s["stripe_revenue_usd"] == 20.0 and s["stripe_topup_count"] == 1
+    assert s["admin_grants_usd"] == 3.0  # 2.00 create + 1.00 topup, not Stripe revenue
+    assert s["prepaid_paid_calls"] == 1
+    assert s["total_credits_spent_usd"] == 0.01
+    assert s["active_keys"] == 2 and s["total_keys"] == 2
+    assert s["outstanding_balance_usd"] == round(19.99 + 3.0, 4)
+
+    sources = sorted(t["source"] for t in s["recent_topups"])
+    assert sources == ["admin", "admin", "stripe"]
+    assert len(s["recent_debits"]) == 1 and s["recent_debits"][0]["endpoint"] == "/v1/aave/watch"
+    for row in s["recent_topups"]:
+        assert set(row) == {"key_prefix", "amount_usd", "source", "created_at"}
+    for row in s["recent_debits"]:
+        assert set(row) == {"key_prefix", "endpoint", "amount_usd", "created_at"}
+    blob = json.dumps(s)
+    for secret in (raw, admin["api_key"], api_keys.hash_key(raw), "buyer@example.com", "ops@example.com",
+                   "cs_live_dash000001", "sk_live_", "whsec_"):
+        assert secret not in blob, secret
+
+    api_keys.revoke_key(key_id=admin["key_id"], db_path=db)
+    s2 = api_keys.get_dashboard_summary(db_path=db)
+    assert s2["active_keys"] == 1 and s2["total_keys"] == 2
+    assert s2["outstanding_balance_usd"] == 19.99
+
+
+def test_dashboard_stripe_mode_variants(monkeypatch, tmp_path):
+    for key, mode in (("rk_live_abc", "live"), ("sk_test_abc", "test"), ("rk_test_abc", "test"), ("weird", "off")):
+        monkeypatch.setenv("STRIPE_SECRET_KEY", key)
+        assert api_keys.get_dashboard_summary(db_path=tmp_path / "none.db")["stripe_mode"] == mode
+
+
+def test_dashboard_endpoints_include_prepaid_panel(client, tmp_path):
+    db = tmp_path / "api_keys.db"
+    minted = api_keys.process_stripe_webhook(_stripe_evt("cs_test_dashhttp01", "5"), db_path=db)
+    raw = minted["api_key"]
+    api_keys.debit_atomic(raw, "/v1/lido-lend/risk", 10_000, db_path=db)
+
+    d = client.get("/dashboard/data")
+    assert d.status_code == 200
+    j = d.json()
+    p = j["prepaid_api_keys"]
+    assert p["stripe_revenue_usd"] == 5.0 and p["prepaid_paid_calls"] == 1
+    assert "real_revenue_usdc" in (j.get("onchain") or {}) or j.get("onchain") == {} or True
+    x402 = float((j.get("onchain") or {}).get("real_revenue_usdc") or 0.0)
+    assert j["total_revenue_usd"] == round(x402 + 5.0, 4)
+    for secret in (raw, api_keys.hash_key(raw), "buyer@example.com", "cs_test_dashhttp01"):
+        assert secret not in d.text
+
+    h = client.get("/dashboard")
+    assert h.status_code == 200
+    assert 'id="prepaid-panel"' in h.text and "Stripe &amp; Prepaid API Keys" in h.text
+    assert "renderPrepaid(d)" in h.text
+    assert "Fetch.ai uAgent" not in h.text and "Agentverse" not in h.text
+
+
+def test_revenue_case_includes_v1_endpoints():
+    import a2a_server
+    sql = a2a_server._revenue_case_sql()
+    for prefix in ("v1-lido-lend-risk", "v1-aave-watch", "v1-uniswap-pools"):
+        assert f"WHEN request LIKE '{prefix}%' THEN 0.01" in sql

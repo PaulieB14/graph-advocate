@@ -142,6 +142,17 @@ def init_db(db_path: Path | str | None = None) -> Path:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS credit_ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key_id INTEGER NOT NULL,
+                amount_microusd INTEGER NOT NULL,
+                source TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         conn.execute("COMMIT")
     except Exception:
         try:
@@ -178,6 +189,11 @@ def create_key(
             (kh, prefix, (label or "")[:120], (email or "")[:160], int(balance_microusd), now, now),
         )
         key_id = cur.lastrowid
+        if int(balance_microusd) > 0:
+            conn.execute(
+                "INSERT INTO credit_ledger (key_id, amount_microusd, source, created_at) VALUES (?, ?, 'admin', ?)",
+                (key_id, int(balance_microusd), now),
+            )
         conn.execute("COMMIT")
     except Exception:
         try:
@@ -232,6 +248,10 @@ def topup_key(
         conn.execute(
             "UPDATE api_keys SET balance_microusd = ?, updated_at = ? WHERE id = ?",
             (new_bal, now, row["id"]),
+        )
+        conn.execute(
+            "INSERT INTO credit_ledger (key_id, amount_microusd, source, created_at) VALUES (?, ?, 'admin', ?)",
+            (row["id"], int(amount_microusd), now),
         )
         conn.execute("COMMIT")
         return {
@@ -835,3 +855,120 @@ def claim_stripe_session(
         raise
     finally:
         conn.close()
+
+
+# ── Dashboard aggregation (read-only, public-safe) ───────────────────────────
+
+def _stripe_mode() -> str:
+    key = os.environ.get("STRIPE_SECRET_KEY", "").strip()
+    if key.startswith(("sk_live_", "rk_live_")):
+        return "live"
+    if key.startswith(("sk_test_", "rk_test_")):
+        return "test"
+    return "off"
+
+
+def _empty_dashboard_summary() -> dict[str, Any]:
+    return {
+        "stripe_enabled": bool(
+            os.environ.get("STRIPE_SECRET_KEY", "").strip()
+            and os.environ.get("STRIPE_WEBHOOK_SECRET", "").strip()
+        ),
+        "stripe_mode": _stripe_mode(),
+        "stripe_revenue_usd": 0.0,
+        "stripe_topup_count": 0,
+        "admin_grants_usd": 0.0,
+        "total_credits_spent_usd": 0.0,
+        "outstanding_balance_usd": 0.0,
+        "active_keys": 0,
+        "total_keys": 0,
+        "prepaid_paid_calls": 0,
+        "recent_topups": [],
+        "recent_debits": [],
+    }
+
+
+def get_dashboard_summary(db_path: Path | str | None = None) -> dict[str, Any]:
+    """Read-only prepaid/Stripe stats for the public dashboard.
+
+    Only aggregate numbers and public-safe row fields (key_prefix, amount_usd,
+    source, endpoint, created_at) are returned: never key hashes, raw keys,
+    emails, labels, or Stripe session IDs.
+    """
+    out = _empty_dashboard_summary()
+    path = Path(db_path) if db_path is not None else default_db_path()
+    if not path.exists():
+        return out
+    try:
+        init_db(path)
+        conn = _connect(path)
+    except Exception as exc:
+        log.warning(f"prepaid dashboard summary unavailable: {type(exc).__name__}")
+        return out
+    try:
+        def usd(m):
+            return round(int(m or 0) / MICROUSD_PER_USD, 4)
+
+        row = conn.execute(
+            "SELECT COALESCE(SUM(amount_microusd), 0) AS s, COUNT(*) AS n FROM stripe_sessions"
+        ).fetchone()
+        stripe_micro = int(row["s"])
+        out["stripe_revenue_usd"] = usd(stripe_micro)
+        out["stripe_topup_count"] = int(row["n"])
+
+        # Credits ever issued = current balances + net spend (refunds restore
+        # balance and reduce total_spent), so admin grants = issued - Stripe.
+        issued = int(conn.execute(
+            "SELECT COALESCE(SUM(balance_microusd + total_spent_microusd), 0) FROM api_keys"
+        ).fetchone()[0])
+        out["admin_grants_usd"] = usd(max(0, issued - stripe_micro))
+
+        spent = conn.execute(
+            "SELECT COALESCE(SUM(cost_microusd), 0) AS s, COUNT(*) AS n FROM key_usage "
+            "WHERE status != 'refunded'"
+        ).fetchone()
+        out["total_credits_spent_usd"] = usd(spent["s"])
+        out["prepaid_paid_calls"] = int(spent["n"])
+
+        keys = conn.execute(
+            "SELECT COUNT(*) AS total, "
+            "COALESCE(SUM(CASE WHEN revoked = 0 THEN 1 ELSE 0 END), 0) AS active, "
+            "COALESCE(SUM(CASE WHEN revoked = 0 THEN balance_microusd ELSE 0 END), 0) AS outstanding "
+            "FROM api_keys"
+        ).fetchone()
+        out["total_keys"] = int(keys["total"])
+        out["active_keys"] = int(keys["active"])
+        out["outstanding_balance_usd"] = usd(keys["outstanding"])
+
+        topups: list[dict[str, Any]] = []
+        for r in conn.execute(
+            "SELECT k.key_prefix AS key_prefix, s.amount_microusd AS amt, s.created_at AS ts "
+            "FROM stripe_sessions s LEFT JOIN api_keys k ON k.id = s.key_id "
+            "ORDER BY s.created_at DESC LIMIT 10"
+        ).fetchall():
+            topups.append({"key_prefix": r["key_prefix"] or "", "amount_usd": usd(r["amt"]),
+                           "source": "stripe", "created_at": r["ts"]})
+        for r in conn.execute(
+            "SELECT k.key_prefix AS key_prefix, l.amount_microusd AS amt, l.created_at AS ts "
+            "FROM credit_ledger l LEFT JOIN api_keys k ON k.id = l.key_id "
+            "WHERE l.source = 'admin' ORDER BY l.id DESC LIMIT 10"
+        ).fetchall():
+            topups.append({"key_prefix": r["key_prefix"] or "", "amount_usd": usd(r["amt"]),
+                           "source": "admin", "created_at": r["ts"]})
+        topups.sort(key=lambda t: str(t["created_at"] or ""), reverse=True)
+        out["recent_topups"] = topups[:10]
+
+        out["recent_debits"] = [
+            {"key_prefix": r["key_prefix"] or "", "endpoint": r["endpoint"],
+             "amount_usd": usd(r["cost_microusd"]), "created_at": r["timestamp"]}
+            for r in conn.execute(
+                "SELECT k.key_prefix AS key_prefix, u.endpoint, u.cost_microusd, u.timestamp "
+                "FROM key_usage u LEFT JOIN api_keys k ON k.id = u.key_id "
+                "WHERE u.status != 'refunded' ORDER BY u.id DESC LIMIT 10"
+            ).fetchall()
+        ]
+    except Exception as exc:
+        log.warning(f"prepaid dashboard summary failed: {type(exc).__name__}")
+    finally:
+        conn.close()
+    return out

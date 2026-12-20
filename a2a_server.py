@@ -7272,7 +7272,27 @@ def _build_dashboard_data() -> dict:
     except Exception:
         pass
 
+    onchain_stats = _get_onchain_stats()
+    try:
+        import api_keys as _ak_dash
+        prepaid = _ak_dash.get_dashboard_summary()
+    except Exception as exc:
+        log.warning(f"prepaid dashboard summary failed: {type(exc).__name__}")
+        prepaid = {
+            "stripe_enabled": False, "stripe_mode": "off", "stripe_revenue_usd": 0.0,
+            "stripe_topup_count": 0, "admin_grants_usd": 0.0, "total_credits_spent_usd": 0.0,
+            "outstanding_balance_usd": 0.0, "active_keys": 0, "total_keys": 0,
+            "prepaid_paid_calls": 0, "recent_topups": [], "recent_debits": [],
+        }
+    try:
+        _x402_rev = float((onchain_stats or {}).get("real_revenue_usdc") or 0.0)
+    except (TypeError, ValueError):
+        _x402_rev = 0.0
+    total_revenue_usd = round(_x402_rev + float(prepaid.get("stripe_revenue_usd") or 0.0), 4)
+
     return {
+        "prepaid_api_keys": prepaid,
+        "total_revenue_usd": total_revenue_usd,
         "total": total,
         "legit": legit,
         "legit_pct": legit_pct,
@@ -7302,7 +7322,7 @@ def _build_dashboard_data() -> dict:
         "service_health": service_health,
         "hero_24h": hero_24h,
         "quality_summary": quality_summary,
-        "onchain": _get_onchain_stats(),
+        "onchain": onchain_stats,
     }
 
 
@@ -7445,6 +7465,28 @@ async def dashboard_endpoint(request: Request):
   .grid-main{display:grid;grid-template-columns:1fr 320px;gap:20px;margin-bottom:24px}
   @media(max-width:1100px){.grid-main{grid-template-columns:1fr}}
 
+  .pp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:6px 0 18px}
+  .pp-stat{background:rgba(255,255,255,0.025);border:1px solid var(--border);border-radius:12px;padding:12px 14px}
+  .pp-stat .k{font-size:0.66rem;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);display:flex;align-items:center;gap:6px}
+  .pp-stat .v{font-size:1.35rem;font-weight:800;color:var(--text-bright);letter-spacing:-0.02em;margin-top:6px;line-height:1.1}
+  .pp-stat .s{font-size:0.7rem;color:var(--text-muted);margin-top:4px}
+  .pp-badge{font-size:0.62rem;font-weight:800;letter-spacing:0.08em;padding:1px 7px;border-radius:999px;border:1px solid transparent}
+  .pp-badge.live{background:rgba(52,211,153,0.14);color:var(--green);border-color:rgba(52,211,153,0.3)}
+  .pp-badge.test{background:rgba(251,191,36,0.14);color:var(--amber);border-color:rgba(251,191,36,0.3)}
+  .pp-badge.off{background:rgba(255,255,255,0.05);color:var(--text-muted);border-color:var(--border)}
+  .pp-tables{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:760px){.pp-tables{grid-template-columns:1fr}}
+  .pp-tables h3{font-size:0.7rem;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);margin-bottom:8px}
+  table.pp-table{width:100%;border-collapse:collapse;font-size:0.78rem}
+  table.pp-table th{text-align:left;font-weight:600;color:var(--text-dim);font-size:0.66rem;text-transform:uppercase;letter-spacing:0.06em;padding:6px 8px;border-bottom:1px solid var(--border)}
+  table.pp-table td{padding:7px 8px;border-bottom:1px solid var(--border);color:var(--text)}
+  table.pp-table td.mono{font-family:'JetBrains Mono',monospace;color:var(--text-bright)}
+  table.pp-table td.amt{color:var(--green);font-weight:600;font-family:'JetBrains Mono',monospace}
+  table.pp-table td.t{color:var(--text-muted);white-space:nowrap}
+  .pp-src{font-size:0.64rem;font-weight:700;padding:1px 7px;border-radius:999px;text-transform:uppercase;letter-spacing:0.06em}
+  .pp-src.stripe{background:rgba(99,102,241,0.16);color:var(--accent-bright)}
+  .pp-src.admin{background:rgba(255,255,255,0.06);color:var(--text-muted)}
+  .pp-empty{color:var(--text-muted);font-size:0.8rem;padding:14px 8px;border:1px dashed var(--border);border-radius:10px;text-align:center}
   .panel{
     background:var(--bg-card);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
     border:1px solid var(--border);border-radius:16px;
@@ -7671,6 +7713,13 @@ async def dashboard_endpoint(request: Request):
   <!-- Hero metrics — always visible across all tabs -->
   <div class="hero" id="hero"></div>
 
+  <!-- Stripe & prepaid API keys -->
+  <div class="panel" id="prepaid-panel" style="margin-bottom:24px">
+    <h2>💳 Stripe &amp; Prepaid API Keys</h2>
+    <div class="panel-sub">Card top-ups via Stripe Checkout, prepaid key balances, and prepaid call spend</div>
+    <div id="prepaid-body"><div class="pp-empty">Loading…</div></div>
+  </div>
+
   <!-- Tab navigation -->
   <div class="tab-bar">
     <button class="tab-btn active" data-tab="overview">📊 Overview</button>
@@ -7784,7 +7833,6 @@ let expandState = {};
 // ── Sender label ────────────────────────────────────────────────────────
 function senderLabel(tid) {
   if (!tid) return '<span style="color:var(--text-dim)">?</span>';
-  if (tid.startsWith('fetch:')) return '<span style="color:#14b8a6">fetch.ai</span>';
   if (tid.startsWith('a2a:'))   return `<span style="color:#8b5cf6">a2a:${tid.slice(4,12)}</span>`;
   if (tid.startsWith('chat:'))  return '<span style="color:#f59e0b">chat</span>';
   if (tid === 'mcp')            return '<span style="color:#3b82f6">mcp</span>';
@@ -7872,11 +7920,6 @@ function renderHero(d) {
       <div class="label"><span class="icon">🔍</span>Discovery</div>
       <div class="value">${d.discovery_count}</div>
       <div class="sub">Agent card fetches</div>
-    </div>
-    <div class="hero-card">
-      <div class="label"><span class="icon">🤖</span>Fetch.ai uAgent</div>
-      <div class="value" style="font-size:0.85rem;font-family:'JetBrains Mono',monospace;color:${d.fetch_enabled ? 'var(--green)' : 'var(--text-dim)'};word-break:break-all">${d.fetch_address || 'disabled'}</div>
-      <div class="sub">${d.fetch_enabled ? '✓ Connected to Agentverse' : 'Disabled (AGENTVERSE_ENABLED=1 + AGENTVERSE_API_KEY to enable)'}</div>
     </div>
   `;
 }
@@ -8272,6 +8315,61 @@ function _updateChipCounts() {
   });
 }
 
+// ── Stripe & prepaid API keys panel ─────────────────────────────────────
+function _ppUsd(v, digits) {
+  const n = Number(v || 0);
+  return '$' + n.toFixed(digits === undefined ? 2 : digits);
+}
+function _ppTime(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return escapeHtml(String(ts));
+  return escapeHtml(d.toLocaleString(undefined, {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'}));
+}
+function renderPrepaid(d) {
+  const el = document.getElementById('prepaid-body');
+  if (!el) return;
+  const p = d.prepaid_api_keys || {};
+  const o = d.onchain || {};
+  const x402 = Number(o.real_revenue_usdc || 0);
+  const stripe = Number(p.stripe_revenue_usd || 0);
+  const total = (d.total_revenue_usd !== undefined && d.total_revenue_usd !== null) ? Number(d.total_revenue_usd) : x402 + stripe;
+  const mode = (p.stripe_mode || 'off').toLowerCase();
+  const modeBadge = '<span class="pp-badge ' + (mode === 'live' ? 'live' : (mode === 'test' ? 'test' : 'off')) + '">' + escapeHtml(mode.toUpperCase()) + '</span>';
+
+  const topups = p.recent_topups || [];
+  const debits = p.recent_debits || [];
+  const topupsHtml = topups.length
+    ? '<table class="pp-table"><thead><tr><th>Key</th><th>Amount</th><th>Source</th><th>When</th></tr></thead><tbody>' +
+      topups.map(t => '<tr><td class="mono">' + escapeHtml(t.key_prefix || '') + '…</td><td class="amt">' + _ppUsd(t.amount_usd) + '</td>' +
+        '<td><span class="pp-src ' + (t.source === 'stripe' ? 'stripe' : 'admin') + '">' + escapeHtml(t.source || '') + '</span></td><td class="t">' + _ppTime(t.created_at) + '</td></tr>').join('') +
+      '</tbody></table>'
+    : '<div class="pp-empty">No Stripe top-ups yet — ready for live card payments</div>';
+  const debitsHtml = debits.length
+    ? '<table class="pp-table"><thead><tr><th>Key</th><th>Endpoint</th><th>Amount</th><th>When</th></tr></thead><tbody>' +
+      debits.map(u => '<tr><td class="mono">' + escapeHtml(u.key_prefix || '') + '…</td><td class="mono">' + escapeHtml(u.endpoint || '') + '</td>' +
+        '<td class="amt">' + _ppUsd(u.amount_usd) + '</td><td class="t">' + _ppTime(u.created_at) + '</td></tr>').join('') +
+      '</tbody></table>'
+    : '<div class="pp-empty">No prepaid API-key calls yet</div>';
+
+  const topupN = Number(p.stripe_topup_count || 0);
+  const grants = Number(p.admin_grants_usd || 0);
+  el.innerHTML =
+    '<div class="pp-grid">' +
+      '<div class="pp-stat"><div class="k">💎 Total revenue</div><div class="v" style="color:var(--green)">' + _ppUsd(total) + '</div><div class="s">x402 USDC + Stripe USD</div></div>' +
+      '<div class="pp-stat"><div class="k">⚡ x402 revenue</div><div class="v">' + _ppUsd(x402) + '</div><div class="s">Settled USDC on Base</div></div>' +
+      '<div class="pp-stat"><div class="k">💳 Stripe card revenue ' + modeBadge + '</div><div class="v">' + _ppUsd(stripe) + '</div><div class="s">' + topupN + ' card top-up' + (topupN === 1 ? '' : 's') + (grants > 0 ? ' · ' + _ppUsd(grants) + ' admin grants (not revenue)' : '') + '</div></div>' +
+      '<div class="pp-stat"><div class="k">🔑 Active prepaid keys</div><div class="v">' + Number(p.active_keys || 0).toLocaleString() + '</div><div class="s">' + Number(p.total_keys || 0).toLocaleString() + ' issued total</div></div>' +
+      '<div class="pp-stat"><div class="k">🔁 Prepaid calls</div><div class="v">' + Number(p.prepaid_paid_calls || 0).toLocaleString() + '</div><div class="s">Paid with API keys, excl. refunds</div></div>' +
+      '<div class="pp-stat"><div class="k">📉 Credits spent</div><div class="v">' + _ppUsd(p.total_credits_spent_usd) + '</div><div class="s">Net of refunded 5xx calls</div></div>' +
+      '<div class="pp-stat"><div class="k">🏦 Outstanding balance</div><div class="v">' + _ppUsd(p.outstanding_balance_usd) + '</div><div class="s">Unspent credits on active keys</div></div>' +
+    '</div>' +
+    '<div class="pp-tables">' +
+      '<div><h3>Recent top-ups</h3>' + topupsHtml + '</div>' +
+      '<div><h3>Recent prepaid calls</h3>' + debitsHtml + '</div>' +
+    '</div>';
+}
+
 // ── Main refresh loop ───────────────────────────────────────────────────
 async function refresh() {
   try {
@@ -8284,6 +8382,7 @@ async function refresh() {
       `Auto-refresh every 15s · last update <strong style="color:var(--text-bright)">${now.toLocaleTimeString()}</strong>`;
 
     renderHero(d);
+    renderPrepaid(d);
     renderTimeseries(d.timeseries);
     renderDonut(d.donut);
     renderServiceHealth(d.service_health);
