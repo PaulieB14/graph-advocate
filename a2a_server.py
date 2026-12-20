@@ -9498,6 +9498,92 @@ def build_app():
       <pre>curl -s "https://graphadvocate.com/preview?q=top%20Aave%20V3%20markets%20on%20Arbitrum%20by%20TVL"</pre>
       <div class="out">That is the live top 3 rows for any Uniswap / Aave / Compound / ENS / Polymarket question &mdash; <code>GET /preview?q=...</code> (no key, no wallet). Want the full list, other chains, filters and follow-ups? <code>POST /route</code> is $0.01 USDC on Base via x402. The 402 body includes <code>how_to_pay</code> snippets (x402-fetch, Python, curl, MCP). A browser opening <a href="/route">/route</a> shows the same snippets; the status stays 402 so agents still see a payment challenge. Free chat (<code>/chat</code>) still hands you the subgraph and the GraphQL.</div>
     </div>
+    <div id="ga-claim" style="display:none;text-align:left;margin:18px 0;padding:16px 18px;border:1px solid #3b82f6;border-radius:12px;background:rgba(59,130,246,.08)"></div>
+    <div id="ga-buy" class="try" style="text-align:left">
+      <div class="lbl">Buy Prepaid API Key ($5 / $20 / $50)</div>
+      <div class="out" style="margin:6px 0">No wallet needed: pay by card, get a <code>ga_live_...</code> key, and call paid routes with <code>X-API-Key</code>. Credits are debited per call ($0.01 or $0.05).</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+        <button type="button" class="ga-pack" data-pack="5" style="cursor:pointer;padding:8px 14px;border-radius:8px;border:1px solid #3b82f6;background:transparent;color:inherit">$5 &middot; 500 calls</button>
+        <button type="button" class="ga-pack" data-pack="20" style="cursor:pointer;padding:8px 14px;border-radius:8px;border:1px solid #3b82f6;background:transparent;color:inherit">$20 &middot; 2,000 calls</button>
+        <button type="button" class="ga-pack" data-pack="50" style="cursor:pointer;padding:8px 14px;border-radius:8px;border:1px solid #3b82f6;background:transparent;color:inherit">$50 &middot; 5,000 calls</button>
+      </div>
+      <div id="ga-buy-msg" class="out" style="margin-top:8px"></div>
+    </div>
+    <script>
+    (function () {
+      function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+      function usd(v) { var n = Number(v); return isFinite(n) ? "$" + n.toFixed(2) : ""; }
+      var msg = document.getElementById("ga-buy-msg");
+      Array.prototype.forEach.call(document.querySelectorAll(".ga-pack"), function (btn) {
+        btn.addEventListener("click", function () {
+          msg.textContent = "Opening secure checkout...";
+          fetch("/billing/checkout", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({pack_usd: Number(btn.getAttribute("data-pack"))})})
+            .then(function (r) { return r.json().then(function (j) { return {status: r.status, body: j}; }); })
+            .then(function (res) {
+              if (res.status === 200 && res.body.checkout_url) { window.location.href = res.body.checkout_url; return; }
+              if (res.status === 503) { msg.textContent = "Card top-ups aren't enabled right now. You can still pay per call with x402 (USDC on Base)."; return; }
+              msg.textContent = (res.body && res.body.message) || "Checkout could not be started. Please try again.";
+            })
+            .catch(function () { msg.textContent = "Checkout could not be started. Please try again."; });
+        });
+      });
+
+      var params = new URLSearchParams(window.location.search);
+      if (params.get("checkout") !== "success") return;
+      var sid = params.get("session_id") || "";
+      var box = document.getElementById("ga-claim");
+      box.style.display = "block";
+      function show(htmlStr) { box.innerHTML = htmlStr; }
+      if (sid.indexOf("cs_") !== 0 || sid.indexOf("{") !== -1) {
+        show("<b>Thanks for your purchase.</b> We couldn't find your checkout session id in this link.");
+        return;
+      }
+      var started = Date.now();
+      function pending() {
+        show("<b>Payment received.</b> Preparing your API key&hellip;");
+        if (Date.now() - started < 15000) { setTimeout(poll, 1500); }
+        else { show("<b>Payment received.</b> Your key isn't ready yet. Refresh this page in a few seconds, or keep this link and try again."); }
+      }
+      function poll() {
+        fetch("/billing/claim?session_id=" + encodeURIComponent(sid), {cache: "no-store"})
+          .then(function (r) { return r.json().then(function (j) { return {status: r.status, body: j}; }); })
+          .then(function (res) {
+            var b = res.body || {};
+            if (res.status === 202) { pending(); return; }
+            if (res.status === 200 && b.status === "claimed") {
+              if (b.is_topup) {
+                show("<b>Top-up complete.</b> Added <b>" + esc(usd(b.credits_usd)) + "</b> in credits to key <code>" + esc(b.key_prefix) + "&hellip;</code>.");
+                return;
+              }
+              var key = b.api_key || "";
+              var curl = "curl -X POST https://graphadvocate.com/v1/lido-lend/risk -H 'content-type: application/json' -H 'X-API-Key: " + key + "' -d '{\\"max_hf\\": 1.05, \\"limit\\": 25}'";
+              show("<div style='font-size:1.05rem'><b>Your prepaid API key is ready</b> &middot; " + esc(usd(b.credits_usd)) + " in credits</div>"
+                + "<div style='margin:10px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap'><code id='ga-key' style='font-family:ui-monospace,Menlo,monospace;font-size:0.95rem;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,.35);word-break:break-all'>" + esc(key) + "</code>"
+                + "<button type='button' id='ga-copy' style='cursor:pointer;padding:8px 12px;border-radius:6px;border:1px solid #3b82f6;background:transparent;color:inherit'>Copy</button></div>"
+                + "<div><b>Save this key now &mdash; it is shown only once.</b></div>"
+                + "<div class='out' style='margin-top:10px'>Try it now:</div><pre style='white-space:pre-wrap;word-break:break-all'>" + esc(curl) + "</pre>"
+                + "<div class='out'>Check your balance any time: <code>GET /keys/balance</code> with <code>X-API-Key</code>.</div>");
+              var cb = document.getElementById("ga-copy");
+              if (cb) cb.addEventListener("click", function () {
+                if (navigator.clipboard) { navigator.clipboard.writeText(key).then(function () { cb.textContent = "Copied"; }); }
+              });
+              return;
+            }
+            if (res.status === 200 && b.status === "already_claimed") {
+              show("<b>Already claimed.</b> The key for this purchase was shown once and can't be displayed again. If you saved it, use it with <code>X-API-Key</code>; otherwise contact Graph Advocate.");
+              return;
+            }
+            if (res.status === 410) {
+              show("<b>Claim expired.</b> This purchase's key could only be claimed within 24 hours. Contact Graph Advocate with your receipt.");
+              return;
+            }
+            show("<b>Thanks for your purchase.</b> We couldn't load your key right now. Refresh this page to try again.");
+          })
+          .catch(function () { pending(); });
+      }
+      poll();
+    })();
+    </script>
     <div class="links">
       <a class="link" href="/dashboard">📊 Live Dashboard</a>
       <a class="link" href="/chat">💬 Try in Chat</a>
@@ -9569,8 +9655,9 @@ def build_app():
         """GET / — HTML landing page with OG meta tags for x402scan listing."""
         html = LANDING_HTML.replace("__STATS__", _landing_stats())
         html = html.replace("__LIVE_DEMO__", await _landing_live_demo())
+        _cc = "no-store" if request.query_params.get("checkout") else "public, max-age=300"
         return HTMLResponse(html, headers={
-            "cache-control": "public, max-age=300",
+            "cache-control": _cc,
         })
 
     # ── Agent-discoverable catalogs ───────────────────────────────────────────
@@ -13899,7 +13986,46 @@ def build_app():
         except Exception:
             return JSONResponse({"error": "invalid_json"}, status_code=400)
         res = await asyncio.to_thread(_ak.process_stripe_webhook, event)
+        # The raw key is delivered only once, to the buyer, via GET /billing/claim.
+        if isinstance(res, dict) and "api_key" in res:
+            res = {k: v for k, v in res.items() if k != "api_key"}
+            res["key_delivery"] = "claim_on_success_page"
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+
+    async def billing_claim_endpoint(request: Request):
+        """GET /billing/claim?session_id=cs_... — one-time delivery of a purchased API key."""
+        import api_keys as _ak
+        ns = {"Cache-Control": "no-store"}
+        session_id = (request.query_params.get("session_id") or "").strip()
+        if not session_id.startswith("cs_") or len(session_id) < 10 or len(session_id) > 255:
+            return JSONResponse(
+                {"error": "invalid_session_id", "message": "session_id must be a Stripe Checkout session id starting with 'cs_'."},
+                status_code=400, headers=ns,
+            )
+        try:
+            res = await asyncio.to_thread(_ak.claim_stripe_session, session_id)
+        except Exception as exc:
+            log.warning(f"billing/claim failed: {type(exc).__name__}")
+            return JSONResponse({"error": "claim_failed"}, status_code=500, headers=ns)
+        st = res.get("status")
+        if st == "pending":
+            return JSONResponse(
+                {"status": "pending", "retry_after_ms": 1500,
+                 "message": "Payment received is still being processed. Retry shortly."},
+                status_code=202, headers=ns,
+            )
+        if st == "expired":
+            return JSONResponse(
+                {**res, "message": "This claim link expired (24 hours). Check your email receipt or contact Graph Advocate."},
+                status_code=410, headers=ns,
+            )
+        if st == "already_claimed":
+            return JSONResponse(
+                {**res, "message": "This key was already shown once and cannot be displayed again."},
+                status_code=200, headers=ns,
+            )
+        return JSONResponse(res, status_code=200, headers=ns)
 
     extra = Starlette(routes=[
         Route("/health", health_endpoint, methods=["GET", "HEAD"]),
@@ -13925,6 +14051,7 @@ def build_app():
         Route("/admin/keys/topup", admin_keys_topup_endpoint, methods=["POST"]),
         Route("/billing/checkout", billing_checkout_endpoint, methods=["POST"]),
         Route("/billing/stripe-webhook", billing_stripe_webhook_endpoint, methods=["POST"]),
+        Route("/billing/claim", billing_claim_endpoint, methods=["GET"]),
         Route("/quota", quota_endpoint),
         Route("/preview", preview_endpoint, methods=["GET", "OPTIONS"]),
         Route("/bazaar/search", bazaar_search_endpoint),
@@ -14285,7 +14412,7 @@ def build_app():
         elif scope["type"] == "http" and scope["path"] in ("/graphadvocate.png", "/favicon.ico", "/favicon.png"):
             # Static assets for the landing page + x402scan card
             await extra(scope, receive, send)
-        elif scope["type"] == "http" and (scope["path"] in ("/robots.txt", "/sitemap.xml", "/.well-known/mcp/server.json", "/.well-known/mcp.json", "/.well-known/ard.json", "/.well-known/agent-registration.json", "/health", "/healthz", "/logs", "/dashboard", "/dashboard/data", "/chat", "/openapi.json", "/.well-known/x402", "/.well-known/x402.json", "/llms.txt", "/SKILL.md", "/skill.md", "/quota", "/preview", "/admin/outreach-pay", "/admin/self-test-paid", "/admin/x402-graph-test", "/admin/prune-activity", "/admin/backfill-quality", "/admin/backfill-paid-by-wallet", "/hyperliquid", "/polymarket", "/copytrade", "/hyperliquid-live", "/x402") or scope["path"].startswith("/export/") or scope["path"].startswith("/feedback") or scope["path"].startswith("/quality") or scope["path"].startswith("/agents/") or scope["path"].startswith("/bazaar/") or scope["path"].startswith("/claw/") or scope["path"].startswith("/copytrade") or scope["path"].startswith("/x402") or scope["path"].startswith("/webhook/") or scope["path"] in ("/keys/balance", "/admin/keys/create", "/admin/keys/topup", "/billing/checkout", "/billing/stripe-webhook")):
+        elif scope["type"] == "http" and (scope["path"] in ("/robots.txt", "/sitemap.xml", "/.well-known/mcp/server.json", "/.well-known/mcp.json", "/.well-known/ard.json", "/.well-known/agent-registration.json", "/health", "/healthz", "/logs", "/dashboard", "/dashboard/data", "/chat", "/openapi.json", "/.well-known/x402", "/.well-known/x402.json", "/llms.txt", "/SKILL.md", "/skill.md", "/quota", "/preview", "/admin/outreach-pay", "/admin/self-test-paid", "/admin/x402-graph-test", "/admin/prune-activity", "/admin/backfill-quality", "/admin/backfill-paid-by-wallet", "/hyperliquid", "/polymarket", "/copytrade", "/hyperliquid-live", "/x402") or scope["path"].startswith("/export/") or scope["path"].startswith("/feedback") or scope["path"].startswith("/quality") or scope["path"].startswith("/agents/") or scope["path"].startswith("/bazaar/") or scope["path"].startswith("/claw/") or scope["path"].startswith("/copytrade") or scope["path"].startswith("/x402") or scope["path"].startswith("/webhook/") or scope["path"] in ("/keys/balance", "/admin/keys/create", "/admin/keys/topup", "/billing/checkout", "/billing/stripe-webhook", "/billing/claim")):
             await extra(scope, receive, send)
         elif scope["type"] == "http" and (
             scope["path"] in ("/route", "/tip", "/ask")

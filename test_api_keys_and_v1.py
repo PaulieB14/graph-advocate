@@ -370,3 +370,132 @@ def test_lido_lend_existing_endpoint_normalized_via_api_key(client):
         assert b["schema_version"] == "1.0"
         assert isinstance(b["rows"], list) and b["total_rows"] == 1
         assert b["payment_method"] == "api_key"
+
+
+# ── 4. One-time Stripe key delivery (GET /billing/claim) ─────────────────────
+
+def _mk_event(session_id, pack="5", prefix=None):
+    meta = {"pack_usd": pack}
+    if prefix:
+        meta["existing_key_prefix"] = prefix
+    return {
+        "id": "evt_" + session_id,
+        "type": "checkout.session.completed",
+        "data": {"object": {"id": session_id, "payment_status": "paid", "metadata": meta}},
+    }
+
+
+def _db_plaintext(db, session_id):
+    conn = sqlite3.connect(str(db))
+    row = conn.execute("SELECT plaintext_key, claimed_at, is_topup FROM pending_key_claims WHERE stripe_session_id = ?", (session_id,)).fetchone()
+    conn.close()
+    return row
+
+
+def test_claim_new_key_once_then_already_claimed(tmp_path):
+    db = tmp_path / "keys.db"
+    assert api_keys.claim_stripe_session("cs_test_unknown000", db_path=db) == {"status": "pending"}
+    res = api_keys.process_stripe_webhook(_mk_event("cs_test_claim0001"), db_path=db)
+    raw = res["api_key"]
+    row = _db_plaintext(db, "cs_test_claim0001")
+    assert row[0] == raw and row[1] is None and row[2] == 0
+
+    c1 = api_keys.claim_stripe_session("cs_test_claim0001", db_path=db)
+    assert c1["status"] == "claimed" and c1["api_key"] == raw
+    assert c1["credits_microusd"] == 5_000_000 and c1["credits_usd"] == 5.0
+    assert c1["is_topup"] is False
+    row = _db_plaintext(db, "cs_test_claim0001")
+    assert row[0] is None and row[1] is not None  # plaintext wiped
+
+    c2 = api_keys.claim_stripe_session("cs_test_claim0001", db_path=db)
+    assert c2["status"] == "already_claimed" and "api_key" not in c2
+    assert c2["key_prefix"] == raw[:14]
+    # delivered key works
+    assert api_keys.get_balance(raw, db_path=db)["balance_microusd"] == 5_000_000
+
+
+def test_claim_expired_wipes_plaintext(tmp_path):
+    db = tmp_path / "keys.db"
+    res = api_keys.process_stripe_webhook(_mk_event("cs_test_expired001"), db_path=db)
+    assert res["api_key"].startswith("ga_live_")
+    later = time.time() + api_keys.CLAIM_TTL_S + 5
+    c = api_keys.claim_stripe_session("cs_test_expired001", db_path=db, now_ts=later)
+    assert c["status"] == "expired" and "api_key" not in c
+    assert _db_plaintext(db, "cs_test_expired001")[0] is None
+
+
+def test_claim_topup_has_no_plaintext(tmp_path):
+    db = tmp_path / "keys.db"
+    first = api_keys.process_stripe_webhook(_mk_event("cs_test_topupbase1", pack="5"), db_path=db)
+    api_keys.process_stripe_webhook(_mk_event("cs_test_topup00002", pack="20", prefix=first["key_prefix"]), db_path=db)
+    row = _db_plaintext(db, "cs_test_topup00002")
+    assert row[0] is None and row[2] == 1
+    c = api_keys.claim_stripe_session("cs_test_topup00002", db_path=db)
+    assert c["status"] == "claimed" and c["is_topup"] is True
+    assert "api_key" not in c
+    assert c["key_prefix"] == first["key_prefix"] and c["credits_microusd"] == 20_000_000
+
+
+def _signed_post(client, secret, event):
+    ts = int(time.time())
+    body = json.dumps(event).encode()
+    sig = hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
+    return client.post("/billing/stripe-webhook", content=body, headers={"Stripe-Signature": f"t={ts},v1={sig}"})
+
+
+def test_claim_http_flow_and_landing_ui(client, monkeypatch, tmp_path):
+    secret = "whsec_claim_http"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+    db = tmp_path / "api_keys.db"
+
+    # pending -> 202 + no-store
+    p = client.get("/billing/claim?session_id=cs_test_notfound123")
+    assert p.status_code == 202 and p.headers["cache-control"] == "no-store"
+    assert p.json()["status"] == "pending" and p.json()["retry_after_ms"] == 1500
+
+    # bad session ids -> 400
+    for bad in ("", "abc", "cs_x"):
+        b = client.get("/billing/claim", params={"session_id": bad})
+        assert b.status_code == 400 and b.headers["cache-control"] == "no-store"
+
+    # webhook mints key; webhook response to Stripe does not carry the raw key
+    w = _signed_post(client, secret, _mk_event("cs_test_httpclaim1", pack="5"))
+    assert w.status_code == 200 and "api_key" not in w.json()
+    raw = _db_plaintext(db, "cs_test_httpclaim1")[0]
+    assert raw and raw.startswith("ga_live_")
+
+    c1 = client.get("/billing/claim?session_id=cs_test_httpclaim1")
+    assert c1.status_code == 200 and c1.headers["cache-control"] == "no-store"
+    assert c1.json()["status"] == "claimed" and c1.json()["api_key"] == raw
+    assert _db_plaintext(db, "cs_test_httpclaim1")[0] is None
+
+    c2 = client.get("/billing/claim?session_id=cs_test_httpclaim1")
+    assert c2.status_code == 200 and c2.json()["status"] == "already_claimed"
+    assert raw not in c2.text and "api_key" not in c2.json()
+
+    # expired -> 410
+    _signed_post(client, secret, _mk_event("cs_test_httpexpire", pack="5"))
+    conn = sqlite3.connect(str(db))
+    conn.execute("UPDATE pending_key_claims SET expires_at = ? WHERE stripe_session_id = ?", (int(time.time()) - 10, "cs_test_httpexpire"))
+    conn.commit()
+    conn.close()
+    e = client.get("/billing/claim?session_id=cs_test_httpexpire")
+    assert e.status_code == 410 and e.json()["status"] == "expired"
+    assert e.headers["cache-control"] == "no-store"
+    assert _db_plaintext(db, "cs_test_httpexpire")[0] is None
+
+    # top-up claim over HTTP
+    prefix = raw[:14]
+    _signed_post(client, secret, _mk_event("cs_test_httptopup1", pack="20", prefix=prefix))
+    t = client.get("/billing/claim?session_id=cs_test_httptopup1")
+    assert t.status_code == 200 and t.json()["is_topup"] is True and "api_key" not in t.json()
+
+    # landing page: claim UI + buy widget present; success page not cached
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "Buy Prepaid API Key" in home.text and 'id="ga-claim"' in home.text and "/billing/claim?session_id=" in home.text
+    ok = client.get("/?checkout=success&session_id=cs_test_123")
+    assert ok.status_code == 200 and 'id="ga-claim"' in ok.text
+    assert ok.headers["cache-control"] == "no-store"
+    assert "Save this key now" in ok.text
+

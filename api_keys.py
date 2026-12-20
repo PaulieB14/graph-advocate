@@ -128,6 +128,20 @@ def init_db(db_path: Path | str | None = None) -> Path:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS pending_key_claims (
+                stripe_session_id TEXT PRIMARY KEY,
+                plaintext_key TEXT,
+                key_prefix TEXT NOT NULL,
+                credits_microusd INTEGER NOT NULL,
+                is_topup INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                claimed_at INTEGER
+            )
+            """
+        )
         conn.execute("COMMIT")
     except Exception:
         try:
@@ -701,6 +715,25 @@ def process_stripe_webhook(
             """,
             (session_id, key_id, microusd, email, now),
         )
+        # One-time delivery record: the buyer claims the plaintext key on the
+        # success page via GET /billing/claim. Top-ups never store plaintext.
+        claim_created = int(time.time())
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO pending_key_claims
+                (stripe_session_id, plaintext_key, key_prefix, credits_microusd, is_topup, created_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                None if target else minted_raw,
+                key_prefix,
+                microusd,
+                1 if target else 0,
+                claim_created,
+                claim_created + CLAIM_TTL_S,
+            ),
+        )
         conn.execute("COMMIT")
     except Exception:
         try:
@@ -724,3 +757,79 @@ def process_stripe_webhook(
     if minted_raw:
         res["api_key"] = minted_raw
     return res
+
+
+# ── One-time Stripe API key delivery ─────────────────────────────────────────
+
+CLAIM_TTL_S = 86400  # plaintext is claimable for 24h, then wiped
+
+
+def claim_stripe_session(
+    session_id: str,
+    db_path: Path | str | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Deliver a purchased key exactly once, then wipe the stored plaintext.
+
+    Returns {"status": "pending" | "claimed" | "already_claimed" | "expired", ...}.
+    Plaintext is only ever returned for status == "claimed".
+    """
+    init_db(db_path)
+    now = int(time.time() if now_ts is None else now_ts)
+    conn = _connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "UPDATE pending_key_claims SET plaintext_key = NULL "
+            "WHERE expires_at < ? AND plaintext_key IS NOT NULL",
+            (now,),
+        )
+        row = conn.execute(
+            "SELECT * FROM pending_key_claims WHERE stripe_session_id = ?", (session_id,)
+        ).fetchone()
+        if row is None:
+            conn.execute("COMMIT")
+            return {"status": "pending"}
+        prefix = str(row["key_prefix"])
+        credits = int(row["credits_microusd"])
+        is_topup = bool(row["is_topup"])
+        if row["claimed_at"] is not None:
+            conn.execute("COMMIT")
+            return {
+                "status": "already_claimed",
+                "key_prefix": prefix,
+                "credits_microusd": credits,
+                "credits_usd": round(credits / MICROUSD_PER_USD, 6),
+                "is_topup": is_topup,
+            }
+        if int(row["expires_at"]) < now:
+            conn.execute(
+                "UPDATE pending_key_claims SET plaintext_key = NULL WHERE stripe_session_id = ?",
+                (session_id,),
+            )
+            conn.execute("COMMIT")
+            return {"status": "expired", "key_prefix": prefix, "is_topup": is_topup}
+        plaintext = row["plaintext_key"]
+        conn.execute(
+            "UPDATE pending_key_claims SET claimed_at = ?, plaintext_key = NULL WHERE stripe_session_id = ?",
+            (now, session_id),
+        )
+        conn.execute("COMMIT")
+        out: dict[str, Any] = {
+            "status": "claimed",
+            "key_prefix": prefix,
+            "credits_microusd": credits,
+            "credits_usd": round(credits / MICROUSD_PER_USD, 6),
+            "is_topup": is_topup,
+        }
+        if not is_topup and plaintext:
+            out["api_key"] = plaintext
+        return out
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
