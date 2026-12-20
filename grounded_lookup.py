@@ -138,6 +138,38 @@ def _pool_reply(keys: list[str], pool: dict, chain: str, query: str, sid: str) -
     return out
 
 
+_REF_RE = re.compile(r"""["']?\bref\b["']?\s*[:=]\s*["']([A-Za-z0-9_\-.:]{1,128})["']""", re.I)
+_CHAIN_NUM = {name: int(num) for num, name in _CHAIN_IDS.items()}
+
+
+def request_ref(text: str) -> str | None:
+    # The caller's own ref value (Taifoon jobs put it in the reply template), if any.
+    m = _REF_RE.search(text or "")
+    return m.group(1) if m else None
+
+
+def fill_caller_meta(out: dict, request: str, chain: str | None = None) -> dict:
+    # Echo the caller's ref and fill chain_id from the detected chain, in place.
+    # Only keys the caller asked for are touched.
+    if not isinstance(out, dict):
+        return out
+    ref = request_ref(request)
+    if chain is None:
+        chain = detect_chain(request or "")
+    for k in list(out):
+        norm = k.lower()
+        if norm == "ref" and ref is not None and out[k] in (None, ""):
+            out[k] = ref
+        elif norm in ("chain_id", "chainid") and out[k] in (None, ""):
+            if chain in _CHAIN_NUM:
+                out[k] = _CHAIN_NUM[chain]
+            else:
+                m = re.search(r"\bchain(?:\s*id)?\s*[:=]?\s*(\d{1,6})\b", request or "", re.I)
+                if m:
+                    out[k] = int(m.group(1))
+    return out
+
+
 def could_not_determine(keys: list[str], reason: str) -> dict:
     out = {k: None for k in keys if k.lower() not in ("query_used", "query", "source_query")}
     out["status"] = "could_not_determine"
@@ -164,18 +196,18 @@ def answer(request: str, gql: Callable[[str, str], dict] | None = None) -> dict 
     version = (uni.group(1) or "v3").lower()
     sid = UNISWAP_SUBGRAPHS.get((version, chain or ""))
     if not sid:
-        return could_not_determine(
-            keys, f"no verified Uniswap {version} subgraph for chain {chain or 'unspecified'}")
+        return fill_caller_meta(could_not_determine(
+            keys, f"no verified Uniswap {version} subgraph for chain {chain or 'unspecified'}"), text, chain)
     query = _pool_query(pool)
     try:
         data = gql(sid, query)
     except Exception as e:  # network / gateway error: say so, don't guess
         log.warning(f"GROUNDED query failed sid={sid[:10]} pool={pool}: {e}")
-        return could_not_determine(keys, f"subgraph query failed: {str(e)[:160]}")
+        return fill_caller_meta(could_not_determine(keys, f"subgraph query failed: {str(e)[:160]}"), text, chain)
     row = (data or {}).get("pool")
     if not row:
-        return could_not_determine(
-            keys, f"pool {pool} not found in the Uniswap {version} subgraph on {chain}")
+        return fill_caller_meta(could_not_determine(
+            keys, f"pool {pool} not found in the Uniswap {version} subgraph on {chain}"), text, chain)
     log.info(f"GROUNDED uniswap-{version} {chain} pool={pool} → "
              f"{_get(row, ('token0', 'symbol'))}/{_get(row, ('token1', 'symbol'))} {row.get('feeTier')}")
-    return _pool_reply(keys, row, chain, query, sid)
+    return fill_caller_meta(_pool_reply(keys, row, chain, query, sid), text, chain)

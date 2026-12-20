@@ -9,7 +9,7 @@ Rate limits (in-memory, per process): PER_CALLER_PER_HOUR per caller key and
 GLOBAL_PER_DAY overall; over-limit callers just get the normal 402.
 
 Where a verified, runnable subgraph query exists for the matched topic (Uniswap V3,
-Aave V3, Compound V3, ENS, Polymarket, Lido Lend — see live_preview.py) the preview also carries
+Aave V3, Compound V3, ENS, Polymarket, Curve, x402, Lido Lend — see live_preview.py) the preview also carries
 `live_preview`: the top 3 REAL rows, cached ~10 min, with a 3.5s timeout and a silent
 fallback to the static example. build() may therefore block up to ~3.5s on a cache
 miss; async callers must run it via asyncio.to_thread.
@@ -273,6 +273,24 @@ def _allow(key: str) -> bool:
         return True
 
 
+_ASKS_QUERY_RE = re.compile(r"\bgraphql\b|\bgraph ql\b|\b(the|a|exact|working|ready)\s+query\b|\bquery (for|to)\b")
+
+
+def _graphql_for_request(live_prev: dict | None, example: dict | None) -> dict | None:
+    """GraphQL the caller asked for: the verified live query when rows were fetched,
+    else the topic's example query shape (labelled as an example)."""
+    if live_prev and live_prev.get("query"):
+        q = live_prev["query"]
+        kind = "rpc" if str(q).startswith("eth_call") else "graphql"
+        return {"kind": kind, "query": q, "live": True,
+                "label": "query used for the live rows in live_preview" if kind == "graphql"
+                else "on-chain reads used for the live rows in live_preview"}
+    if example and example.get("kind") == "graphql" and example.get("query"):
+        return {"kind": "graphql", "query": example["query"], "live": False,
+                "label": "example query shape (not run; paid answer returns the verified query)"}
+    return None
+
+
 def _match_topic(low: str) -> tuple[str, str, str, str, dict | None]:
     """Return (topic_id, source, endpoint, full_answer_includes, example)."""
     try:
@@ -372,6 +390,14 @@ def build(text: str | None, caller_key: str | None, pay_url: str = "https://grap
         if live_prev:
             example = dict(example, label="example query shape (illustrative; the real rows are in live_preview)")
         out["example"] = example
+    out["preview_kind"] = "live_rows" if live_prev else "source_recommendation"
+    if not live_prev:
+        out["live_rows_note"] = ("No live rows for this question: this preview is a source recommendation. "
+                                 "Live top-3 rows are included when a verified live query matches the topic.")
+    if _ASKS_QUERY_RE.search(low):
+        gq = _graphql_for_request(live_prev, example)
+        if gq:
+            out["graphql_query"] = gq
     fb = _feedback_ask()
     if fb:
         out["feedback"] = fb

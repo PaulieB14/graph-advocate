@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,6 +51,72 @@ CONSUMER_KEYWORDS = (
     "web3", "protocol", "liquidity", "analytics", "portfolio", "price",
     "market", "dex", "x402", "subgraph", "the graph", "erc-8004", "erc8004",
 )
+
+
+# Relevance filter (all sources): keep agents about onchain data, crypto/DeFi,
+# subgraphs or x402 data services. Generic words ("price", "market", "index",
+# "token" as in JWT) and payment-rail mentions alone are not enough, and listings
+# whose business is unrelated (video, insurance, CRM, hotels, ...) are dropped.
+_REL_DATA_TERMS = (
+    "onchain data", "on-chain data", "blockchain data", "chain data", "subgraph", "subgraphs",
+    "the graph", "graphql", "token api", "wallet balance", "wallet balances", "token holders",
+    "token transfers", "defi", "dex", "dexes", "liquidity pool", "liquidity pools", "tvl",
+    "lending", "liquidation", "liquidations", "uniswap", "aave", "lido", "polymarket",
+    "hyperliquid", "prediction market", "prediction markets", "token price", "token prices",
+    "token safety", "token risk", "memecoin", "memecoins", "smart contract", "smart contracts",
+    "erc-20", "erc20", "onchain", "on-chain", "on chain", "yield", "crypto", "cryptocurrency",
+    "web3", "ethereum", "solana", "evm", "blockchain", "swap", "swaps", "stablecoin", "stablecoins",
+)
+_REL_STRONG = (
+    "onchain data", "on-chain data", "blockchain data", "chain data", "subgraph", "subgraphs",
+    "the graph", "token api", "wallet balance", "wallet balances", "token holders",
+    "token transfers", "defi", "dex", "dexes", "liquidity pool", "liquidity pools", "tvl",
+    "lending", "liquidation", "liquidations", "uniswap", "aave", "lido", "polymarket",
+    "hyperliquid", "prediction market", "prediction markets", "token price", "token prices",
+    "token safety", "token risk", "memecoin", "memecoins", "erc-20", "erc20", "onchain",
+    "on-chain", "on chain",
+)
+_REL_OFFTOPIC = (
+    "video production", "video studio", "video editing", "insurance", "crm", "hotel", "hotels",
+    "marketing agency", "wellness", "real estate", "contractor", "contractors", "recruiting",
+    "resume", "restaurant", "law firm", "accounting", "copywriting", "translation", "weather",
+    "image generation", "bcrypt", "jwt", "oauth", "password", "landing page", "cosmetics",
+    "inference", "lead generation", "enrichment", "task board", "working-memory", "rag agent",
+    "astronomical", "astronomy", "land and property", "land records", "invoice", "seo",
+    "web search", "directory of websites",
+    "short-video", "symbient", "reputation for ai agents", "execution layer",
+)
+
+
+def _rel_hits(blob: str, words: tuple[str, ...]) -> set[str]:
+    return {w for w in words
+            if re.search(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", blob)}
+
+
+def is_relevant_target(item: dict) -> bool:
+    """True if an agent listing is about onchain data, crypto/DeFi, subgraphs or x402 data."""
+    parts = [str(item.get("name") or ""), str(item.get("description") or "")]
+    try:
+        parts.append(" ".join(_skill_tags(item)))
+    except Exception:
+        pass
+    for key in ("tags", "categories"):
+        vals = item.get(key)
+        if isinstance(vals, list):
+            parts.extend(str(v) for v in vals if isinstance(v, str))
+    blob = " ".join(parts).lower()
+    if _rel_hits(blob, _REL_OFFTOPIC):
+        return False
+    data = _rel_hits(blob, _REL_DATA_TERMS)
+    strong = _rel_hits(blob, _REL_STRONG)
+    if strong:
+        return True
+    # Weak chain/crypto words only count together, or alongside x402 as a data service.
+    if len(data) >= 2:
+        return True
+    return bool(data) and bool(re.search(r"(?<![a-z0-9])x402(?![a-z0-9])", blob)) and bool(
+        re.search(r"\b(data|analytics|api|index\w*)\b", blob))
+
 
 USER_AGENT = "GraphAdvocate-Outreach/1.0 (+https://graphadvocate.com)"
 HTTP_TIMEOUT = 15.0
@@ -451,6 +518,8 @@ def search_8004scan(client_note: list[str]) -> list[dict]:
             if not key or key in seen:
                 continue
             seen.add(key)
+            if not is_relevant_target(item):
+                continue
             item["_source"] = "8004scan"
             item["_query"] = q
             agents.append(item)
@@ -525,7 +594,7 @@ def search_a2a_registry() -> list[dict]:
                 " ".join(_skill_tags(item)),
             ]
         ).lower()
-        if not any(kw in blob for kw in CONSUMER_KEYWORDS):
+        if not is_relevant_target(item):
             continue
         item["_source"] = "a2aregistry"
         keep.append(item)

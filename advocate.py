@@ -3081,7 +3081,7 @@ def _grounded_caller_json(request, history, requesting_agent, priority, premium)
             **direct, "recommendation": "caller-schema-grounded" if executed else "caller-schema-undetermined",
             "confidence": "high" if executed else "n/a"})
         log.info(f"ROUTED   caller-schema grounded executed={executed}")
-        return direct, []
+        return _gl.fill_caller_meta(direct, request), []
 
     if not _gl.is_data_lookup(request):
         return None
@@ -3091,7 +3091,8 @@ def _grounded_caller_json(request, history, requesting_agent, priority, premium)
     # caller's shape from that result only.
     stripped = _strip_caller_json_instruction(request)
     if _CALLER_JSON_ONLY_RE.search(stripped):
-        return _gl.could_not_determine(keys, "could not isolate the lookup from the reply-shape instruction"), []
+        return _gl.fill_caller_meta(_gl.could_not_determine(
+            keys, "could not isolate the lookup from the reply-shape instruction"), request), []
     try:
         rec, msgs = ask_graph_advocate(stripped, history, requesting_agent,
                                        priority=priority, premium=premium)
@@ -3115,7 +3116,7 @@ def _grounded_caller_json(request, history, requesting_agent, priority, premium)
                              "subgraph_id": (er.get("routing") or {}).get("subgraph_id")}
     _log(requesting_agent, request, {**out, "recommendation": "caller-schema-grounded",
                                      "confidence": "medium"})
-    return out, msgs
+    return _gl.fill_caller_meta(out, request), msgs
 
 def _pick_tier(request: str, paid: bool = False, premium: bool = False) -> str:
     """Return "haiku" | "sonnet" | "opus". Rule, first match wins:

@@ -4014,7 +4014,7 @@ agent_card = AgentCard(
         "Compound, Curve, ENS, Lido) on Ethereum, Arbitrum, Base, Polygon, Optimism, "
         "Solana, BSC, TON. Wallet balances, token holders, DEX swaps, NFTs, lending "
         "rates, OHLCV, Polymarket P&L, Limitless, Predict.fun, ERC-8004 agent discovery. "
-        "Pricing: every unpaid call returns a free live top-3 preview (real rows). "
+        "Pricing: every unpaid call returns a free preview: live top-3 rows (real rows) when a verified live query exists for the topic, otherwise a source recommendation. "
         "A2A POST / with a wallet in `metadata.sender` gets 3 full answers/day free; "
         "HTTP POST /route and everyone else pay $0.01 USDC via x402 on Base per call. Plus paid "
         "/polymarket/* and /hyperliquid/* trader-intelligence endpoints "
@@ -4051,7 +4051,7 @@ agent_card = AgentCard(
                     "`metadata.sender` to a 0x EVM address) get "
                     f"{DAILY_FREE_QUERIES} free A2A answers/day (POST / only); a `name` alone "
                     "does not qualify. Anonymous senders and HTTP POST /route pay $0.01 from call 1; "
-                    "every payment-required reply carries a free live top-3 `live_preview`."
+                    "every payment-required reply carries a free preview, with live top-3 rows in `live_preview` when a verified live query exists for the topic."
                 ),
                 required=False,
                 params={
@@ -8675,7 +8675,7 @@ CHAT_HTML = """<!DOCTYPE html>
     <strong>This chat doesn't fetch data.</strong> It explains GA's capabilities and points you to the right
     subgraph, Token API, or Substream. To actually run a query and get data back,
     <a href="/.well-known/agent-card.json" target="_blank" rel="noopener">connect an agent</a>
-    that pays x402 — every unpaid call shows a free live top-3 preview; a wallet-identified A2A sender gets 3 free answers/day, then $0.01 USDC on Base per call.
+    that pays x402 — every unpaid call shows a free preview (live top-3 rows for supported topics, otherwise a source recommendation); a wallet-identified A2A sender gets 3 free answers/day, then $0.01 USDC on Base per call.
   </div>
   <div class="welcome" id="welcome">
     <h2>What can Graph Advocate do?</h2>
@@ -9179,7 +9179,7 @@ def build_app():
                             "A settled $0.01 USDC payment on Base runs the query and returns "
                             "`result` (formatted rows), `executed` (raw gateway payload plus "
                             "`data_display`), and `query_ready` (the GraphQL/REST call that produced them). "
-                            "Unpaid calls return HTTP 402 with a free live top-3 preview and `how_to_pay` snippets. "
+                            "Unpaid calls return HTTP 402 with a free preview (live top-3 rows for supported topics, otherwise a source recommendation) and `how_to_pay` snippets. "
                             "Try GET /preview?q=... first (free, no wallet). "
                             "A browser GET /route with Accept: text/html shows the same snippets; the status stays 402. "
                             "Payments go to `x-payment-info.payTo` (or the 402 `payTo`), not to `x-discovery.agent.wallet`."
@@ -12053,7 +12053,7 @@ def build_app():
                         # longer fails verify with "maximum string length is 500".
                         # Keep the BM25-friendly keyword density tight.
                         description=(
-                            "Onchain data router for AI agents. Ask 'uniswap v3 pools', 'aave tvl', 'who owns vitalik.eth', or 'polymarket trader' and get live rows plus the working GraphQL/REST query. Uniswap, Aave, Compound, ENS, Polymarket, 15.5K+ subgraphs. $0.01 USDC on Base via x402. Unpaid calls return a free live top-3 preview. A2A POST / with a wallet metadata.sender gets 3 full answers/day free."
+                            "Onchain data router for AI agents. Ask 'uniswap v3 pools', 'aave tvl', 'who owns vitalik.eth', or 'polymarket trader' and get live rows plus the working GraphQL/REST query. Uniswap, Aave, Compound, ENS, Polymarket, 15.5K+ subgraphs. $0.01 USDC on Base via x402. Unpaid calls return a free preview (live top-3 rows for supported topics, otherwise a source recommendation). A2A POST / with a wallet metadata.sender gets 3 full answers/day free."
                         ),
                         mime_type="application/json",
                         extensions={
@@ -13701,6 +13701,7 @@ def build_app():
             _MCP_TOOLS = [
                 {
                     "name": "route_data_request",
+                    "annotations": {"readOnlyHint": True},
                     "description": (
                         "Route a plain-English onchain data request (Uniswap v3 "
                         "pools, Aave TVL, ENS owners, Polymarket traders, 15.5K+ "
@@ -13725,6 +13726,7 @@ def build_app():
                 },
                 {
                     "name": "recommend_npm_package",
+                    "annotations": {"readOnlyHint": True},
                     "description": (
                         "Recommend the right @paulieb npm MCP package for a "
                         "specific protocol. Returns package name, install "
@@ -13743,6 +13745,7 @@ def build_app():
                 },
                 {
                     "name": "compare_graph_services",
+                    "annotations": {"readOnlyHint": True},
                     "description": (
                         "Compare all Graph Protocol services for a specific "
                         "use case. Returns a ranked list with confidence scores."
@@ -13784,6 +13787,21 @@ def build_app():
                 resp = {"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}}
             elif method == "ping":
                 resp = {"jsonrpc": "2.0", "id": req_id, "result": {}}
+            elif method == "tools/call":
+                import asyncio as _asyncio
+                import hosted_mcp as _hm
+                _params = req.get("params") if isinstance(req.get("params"), dict) else {}
+                _tname = _params.get("name")
+                if _tname not in _hm.TOOL_NAMES:
+                    resp = {"jsonrpc": "2.0", "id": req_id,
+                            "error": {"code": -32602, "message": f"Unknown tool: {_tname}"}}
+                else:
+                    try:
+                        _result, _err = await _asyncio.to_thread(_hm.call, _tname, _params.get("arguments"))
+                    except Exception as _exc:
+                        _result, _err = None, {"code": -32603, "message": f"tool failed: {type(_exc).__name__}"}
+                    resp = ({"jsonrpc": "2.0", "id": req_id, "error": _err} if _err
+                            else {"jsonrpc": "2.0", "id": req_id, "result": _result})
             elif method.startswith("notifications/"):
                 # Fire-and-forget notifications (e.g. notifications/initialized)
                 # have no id; reply with 202-style empty body so the prober is happy.

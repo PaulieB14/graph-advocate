@@ -66,6 +66,9 @@ AAVE_V3_ETH = "JCNWRypm7FYwV8fx5HhzZPSFaMxgkPuw4TnR3Gpi81zk"
 COMPOUND_V3_ETH = "AwoxEZbiWLvv6e3QdvdMZw4WDURdGbvPfHmZRc8Dpfz9"
 ENS_SUBGRAPH = "5XqPmWe6gjyrJtFn9cLy237i4cWw2j9HcUJEXsP5qGtH"
 POLYMARKET_MAIN = "81Dm16JjuFSrqz813HysXoUPvzTwE7fsfPk2RTf66nyC"  # fresh; polymarket-v2-main (FjHkLw5U…) stopped indexing in May 2026
+POLYMARKET_PNL = "6iGihLdrPygidk3h61e4Bnbr2yREof5STEguPuenhSfT"  # polymarket-v2-pnl: per-account realizedPnl
+CURVE_ETH = "6NkLKJQbjtpYir45Pvj61gvTkLeunEeEBFXGwisC35TB"  # Convex Community Curve subgraph (Ethereum), fresh
+X402_OMNIGRAPH = "Cb56epg3EvQ6JRpPfknbkM54QxpzTvLa7mwKNQQfUyoj"  # PaulieB14/x402-omnigraph (Base)
 
 # Verified 2026-11-11: sane rows, fresh index, sub-second. (Uniswap V3 Arbitrum/Polygon timed out
 # or lacked `pools`; Aave V3 Base/Optimism errored/empty; Curve ranks spam pools by TVL; polymarket-v2-main stale.)
@@ -251,13 +254,38 @@ def last_complete_utc_day(now: float | None = None) -> int:
     return (int(now if now is not None else time.time()) // 86400 - 1) * 86400
 
 
+_UNI_TOKEN_STOP = {
+    "the", "this", "that", "a", "an", "token", "tokens", "volume", "tvl", "pool", "pools",
+    "ethereum", "mainnet", "eth", "base", "arbitrum", "optimism", "polygon", "uniswap", "v3",
+    "top", "all", "each", "day", "week", "hour", "usd", "price", "liquidity", "fee", "fees",
+    "traders", "trader", "venue", "trend", "deepest", "biggest", "largest", "swap", "swaps",
+}
+
+
+def _uni_token_symbol(low: str) -> str | None:
+    """Token named by the caller, e.g. 'deepest Uniswap venue ... for PEPE on Ethereum'."""
+    for m in re.finditer(r"(?:\bfor|\bof|\$)\s*\$?([a-z][a-z0-9]{1,11})\b", low):
+        sym = m.group(1)
+        if sym not in _UNI_TOKEN_STOP and not sym.isdigit():
+            return sym.upper()
+    m = re.search(r"\b([a-z][a-z0-9]{1,11})\s+(?:token|pools?)\b", low)
+    if m and m.group(1) not in _UNI_TOKEN_STOP and m.group(1) not in ("uniswap",):
+        return m.group(1).upper()
+    return None
+
+
 def _uniswap(low: str, n: int = TOP_N) -> dict | None:
-    if _UNI_OTHER_VERSION_RE.search(low) or _ADDRESS_RE.search(low) or not _UNI_INTENT_RE.search(low):
+    if _UNI_OTHER_VERSION_RE.search(low) or _ADDRESS_RE.search(low):
+        return None
+    token = _uni_token_symbol(low)
+    if not token and not _UNI_INTENT_RE.search(low):
         return None
     chain = _chain_of(low, UNI_V3)
     if chain is None:
         return None
     sid, name = UNI_V3[chain]
+    if token:
+        return _uniswap_token_spec(sid, name, chain, token, n)
     if _UNI_TVL_RE.search(low):
         return _spec(
             sid, name, chain,
@@ -305,6 +333,36 @@ def is_volume_24h_request(text: str | None) -> bool:
         return False
     spec = _uniswap(low)
     return bool(spec and spec.get("window") == "24h")
+
+
+
+def _uniswap_token_spec(sid: str, name: str, chain: str, token: str, n: int) -> dict | None:
+    """Pools containing `token`, resolved to the highest-volume token with that symbol
+    (symbols are not unique: fake PEPE tokens exist), ranked by lifetime volume."""
+    if not re.fullmatch(r"[A-Z0-9]{2,12}", token):
+        return None
+    tq = ('{ tokens(first: 1, where: { symbol: "%s" }, orderBy: volumeUSD, orderDirection: desc) '
+          '{ id symbol } }' % token)
+    tdata, _, _ = _cached_fetch(sid, tq)
+    toks = (tdata or {}).get("tokens") or []
+    tid = (toks[0].get("id") or "").lower() if toks else ""
+    if not re.fullmatch(r"0x[0-9a-f]{40}", tid):
+        return None
+    fields = "id feeTier volumeUSD totalValueLockedUSD token0 { symbol } token1 { symbol }"
+    q = ("{ _meta { block { number timestamp } } "
+         'a: pools(first: 10, orderBy: volumeUSD, orderDirection: desc, where: { token0: "%s" }) { %s } '
+         'b: pools(first: 10, orderBy: volumeUSD, orderDirection: desc, where: { token1: "%s" }) { %s } }'
+         % (tid, fields, tid, fields))
+
+    def rows(data: dict) -> list[dict]:
+        pools = {(p.get("id")): p for p in (data.get("a") or []) + (data.get("b") or [])}
+        ordered = sorted(pools.values(), key=lambda p: float(p.get("volumeUSD") or 0), reverse=True)
+        return _rows_uniswap_pools({"pools": ordered})
+
+    return _spec(sid, name, chain, q, rows,
+                 f"Top {name} pools containing {token} ({tid}) by lifetime volume (USD)",
+                 "Pools are matched to the highest-volume token with this symbol, so look-alike tokens are excluded.")
+
 
 
 def _aave(low: str, n: int = TOP_N) -> dict | None:
@@ -366,19 +424,267 @@ def _ens(low: str, n: int = TOP_N) -> dict | None:
 _POLY_STATS_RE = re.compile(r"\b(overall|total|how (big|many)|traders|stats|statistics|size of|protocol)\b")
 
 
+_POLY_TRADERS_RE = re.compile(
+    r"\b(top|biggest|best|sharpest|smartest|leading|most profitable)\b.{0,40}\b(traders?|wallets?|accounts?)\b"
+    r"|\b(traders?|wallets?)\b.{0,30}\b(skill|pnl|profit|leaderboard)\b"
+    r"|\bsharpest wallets?\b")
+
+
+def _rows_polymarket_traders(data: dict) -> list[dict]:
+    out = []
+    for i, a in enumerate(data.get("accounts") or [], 1):
+        out.append({
+            "rank": i,
+            "trader": a.get("id"),
+            "realized_pnl_usd": numfmt.format_usd(a.get("realizedPnl")),
+            "trades": numfmt.format_count(a.get("tradesQuantity")),
+            "volume_usd": numfmt.format_usd(a.get("scaledCollateralVolume")),
+            "last_trade": _iso(a.get("lastTradedTimestamp")),
+            "raw": {"realizedPnl": _raw(a.get("realizedPnl"))},
+        })
+    return out
+
+
 def _polymarket(low: str, n: int = TOP_N) -> dict | None:
-    if _ADDRESS_RE.search(low) or "kalshi" in low or not _POLY_STATS_RE.search(low):
-        return None  # wallet-specific / cross-venue / not a protocol-size question
+    if _ADDRESS_RE.search(low) or "kalshi" in low:
+        return None  # wallet-specific / cross-venue
+    if _POLY_TRADERS_RE.search(low):
+        return _spec(
+            POLYMARKET_PNL, "Polymarket PnL", "polygon",
+            "{ _meta { block { number timestamp } } accounts(first: %d, orderBy: realizedPnl, orderDirection: desc) "
+            "{ id realizedPnl tradesQuantity scaledCollateralVolume lastTradedTimestamp } }" % n,
+            _rows_polymarket_traders,
+            "Top Polymarket traders by realized PnL (all-time, PnL subgraph)",
+            "Ranked by realized PnL from the Polymarket PnL subgraph, not a skill score. "
+            "Paid /polymarket/* scores a wallet's skill.")
+    if not _POLY_STATS_RE.search(low):
+        return None  # not a protocol-size question
     return _spec(
         POLYMARKET_MAIN, "Polymarket", "polygon",
         "{ _meta { block { number timestamp } } globals(first: 1) { numTraders numConditions numOpenConditions } }",
         _rows_polymarket_global, "Polymarket protocol-wide totals (cumulative)")
 
 
+# --------------------------------------------------------------------------
+# Curve, x402, Lido Lend oracle gap / settlement queue
+# --------------------------------------------------------------------------
+
+_CURVE_CHAIN_RE = re.compile(r"\b(arbitrum|optimism|polygon|base|avalanche|fantom|gnosis|xdai|bsc|bnb)\b")
+
+
+def _rows_curve_pools(data: dict) -> list[dict]:
+    out = []
+    for p in data.get("pools") or []:
+        try:
+            vol = float(p.get("cumulativeVolumeUSD") or 0)
+            fees = float(p.get("cumulativeFeesUSD") or 0)
+        except (TypeError, ValueError):
+            continue
+        if vol <= 0:
+            continue
+        ratio = fees / vol
+        # Mis-scaled pools report absurd fees vs volume; real Curve pools sit well inside this band.
+        if not (0.00002 <= ratio <= 0.01):
+            continue
+        out.append({
+            "rank": len(out) + 1,
+            "pool": (p.get("name") or "").replace("Curve.fi ", "") or p.get("id"),
+            "volume_usd_lifetime": numfmt.format_usd(vol),
+            "fees_usd_lifetime": numfmt.format_usd(fees),
+            "pool_id": p.get("id"),
+            "raw": {"cumulativeVolumeUSD": _raw(vol), "cumulativeFeesUSD": _raw(fees)},
+        })
+    return out
+
+
+def _curve(low: str, n: int = TOP_N) -> dict | None:
+    if _ADDRESS_RE.search(low) or _CURVE_CHAIN_RE.search(low):
+        return None  # pool-specific or a chain other than the verified Ethereum subgraph
+    return _spec(
+        CURVE_ETH, "Curve (Convex Community subgraph)", "ethereum",
+        "{ _meta { block { number timestamp } } pools(first: 25, orderBy: cumulativeVolumeUSD, "
+        "orderDirection: desc) { id name cumulativeVolumeUSD cumulativeFeesUSD } }",
+        _rows_curve_pools,
+        "Top Curve pools on Ethereum by lifetime volume (USD)",
+        "Pools whose reported fees are out of line with their volume are dropped as mis-scaled.")
+
+
+def _rows_x402_daily(data: dict) -> list[dict]:
+    out = []
+    for i, d in enumerate(data.get("x402DailyStats_collection") or [], 1):
+        out.append({
+            "rank": i,
+            "date_utc": d.get("date"),
+            "payments": numfmt.format_count(d.get("totalPayments")),
+            "volume_usdc": numfmt.format_usd(d.get("totalVolumeDecimal")),
+            "raw": {"totalPayments": d.get("totalPayments"), "totalVolumeDecimal": d.get("totalVolumeDecimal")},
+        })
+    return out
+
+
+def _rows_x402_recipients(data: dict) -> list[dict]:
+    out = []
+    for i, a in enumerate(data.get("x402AddressSummaries") or [], 1):
+        out.append({
+            "rank": i,
+            "recipient": a.get("address"),
+            "payments_received": numfmt.format_count(a.get("totalPayments")),
+            "volume_usdc": numfmt.format_usd(a.get("totalVolumeDecimal")),
+            "last_payment": _iso(a.get("lastPaymentTimestamp")),
+            "raw": {"totalPayments": a.get("totalPayments"), "totalVolumeDecimal": a.get("totalVolumeDecimal")},
+        })
+    return out
+
+
+_X402_RECIPIENT_RE = re.compile(r"\b(recipients?|receivers?|sellers?|merchants?|payees?|providers?|services?|earners?|paid)\b")
+_X402_PAYER_RE = re.compile(r"\b(payers?|buyers?|spenders?)\b")
+
+
+def _x402(low: str, n: int = TOP_N) -> dict | None:
+    if _ADDRESS_RE.search(low):
+        return None  # address-specific: paid /onchain-x402/address answer
+    if _X402_PAYER_RE.search(low) and not _X402_RECIPIENT_RE.search(low):
+        return None
+    if _X402_RECIPIENT_RE.search(low):
+        return _spec(
+            X402_OMNIGRAPH, "x402 omnigraph", "base",
+            "{ _meta { block { number timestamp } } x402AddressSummaries(first: %d, orderBy: totalPayments, "
+            "orderDirection: desc, where: { role: RECIPIENT }) { address role totalPayments totalVolumeDecimal "
+            "lastPaymentTimestamp } }" % max(n, TOP_N),
+            _rows_x402_recipients,
+            "Top x402 recipients on Base by number of payments received (all-time)",
+            "Recipients are payee addresses from Base x402 settlements.")
+    return _spec(
+        X402_OMNIGRAPH, "x402 omnigraph", "base",
+        "{ _meta { block { number timestamp } } x402DailyStats_collection(first: %d, orderBy: date, "
+        "orderDirection: desc) { date totalPayments totalVolumeDecimal } }" % max(n + 1, 4),
+        _rows_x402_daily,
+        "x402 settlements on Base by UTC day (newest first; the newest day may be partial)",
+        "Daily totals cover Base x402 payments indexed by the x402 omnigraph.")
+
+
+_LL_ORACLE_RE = re.compile(r"\b(oracle|market price|price gap|gap|depeg|de-peg|discount|chainlink|peg)\b")
+_LL_QUEUE_RE = re.compile(r"\b(settlement|settlements|settle|settled|queue|queued)\b")
+
+
+def _rpc_calls(calls: list[tuple[str, str]]) -> list[str | None] | None:
+    """Synchronous eth_call batch against the Lido Lend RPC list; None if no RPC answers."""
+    import lido_lend_intel as _ll
+    import httpx
+    payload = [{"jsonrpc": "2.0", "id": i, "method": "eth_call", "params": [{"to": to, "data": data}, "latest"]}
+               for i, (to, data) in enumerate(calls)]
+    for url in _ll.RPC_URLS:
+        try:
+            r = httpx.post(url, json=payload, timeout=httpx.Timeout(TIMEOUT_S, connect=2.0),
+                           headers={"content-type": "application/json"})
+            r.raise_for_status()
+            body = r.json()
+            if not isinstance(body, list):
+                continue
+            by_id = {item.get("id"): item.get("result") for item in body if isinstance(item, dict)}
+            res = [by_id.get(i) for i in range(len(calls))]
+            if all(isinstance(x, str) and x.startswith("0x") for x in res):
+                return res
+        except Exception as exc:
+            log.info("live_preview rpc failed err=%s", type(exc).__name__)
+    return None
+
+
+def _words(hexdata: str) -> list[int]:
+    h = hexdata[2:]
+    return [int(h[i:i + 64], 16) for i in range(0, len(h) - len(h) % 64, 64)]
+
+
+def _load_lido_oracle() -> dict | None:
+    import lido_lend_intel as _ll
+    res = _rpc_calls([(_ll.ORACLE, "0x" + _ll._SEL["price"]),
+                      (_ll.CHAINLINK_STETH_ETH, "0x" + _ll._SEL["latestRoundData"])])
+    if not res:
+        return None
+    oracle = _words(res[0])[0] / _ll.ORACLE_SCALE
+    cl = _words(res[1])
+    if len(cl) < 4 or oracle <= 0:
+        return None
+    chainlink = cl[1] / _ll.WAD
+    if not (0.5 < chainlink < 1.5):
+        return None
+    return {"oracle_weth_per_wsteth": oracle, "chainlink_steth_eth": chainlink, "chainlink_updated_at": cl[3]}
+
+
+def _rows_lido_oracle(data: dict) -> list[dict]:
+    o = data["oracle_weth_per_wsteth"]
+    c = data["chainlink_steth_eth"]
+    return [
+        {"rank": 1, "metric": "Lido Lend oracle", "value": f"{o:.6f} WETH per wstETH",
+         "note": "Values wstETH at its stETH redemption rate, treating stETH as 1 ETH.",
+         "raw": {"oracle_weth_per_wsteth": round(o, 9)}},
+        {"rank": 2, "metric": "Chainlink stETH/ETH (market)", "value": f"{c:.6f} ETH per stETH",
+         "updated_at": _iso(data.get("chainlink_updated_at")),
+         "raw": {"chainlink_steth_eth": round(c, 6)}},
+        {"rank": 3, "metric": "Market vs oracle gap", "value": f"{(c - 1) * 10000:+.2f} bps",
+         "market_price_weth_per_wsteth": f"{o * c:.6f}",
+         "note": "Negative = stETH trades below 1 ETH. Health factors use the oracle, so positions look "
+                 "healthier than at market price.",
+         "raw": {"gap_bps": round((c - 1) * 10000, 2)}},
+    ]
+
+
+def _load_lido_queue() -> dict | None:
+    import lido_lend_intel as _ll
+    res = _rpc_calls([(_ll.CONTROLLER, "0x" + _ll._SEL["settlementBorrowersCount"]),
+                      (_ll.CONTROLLER, "0x" + _ll._SEL["nextSettlementBorrower"] + "0" * 64)])
+    if not res:
+        return None
+    count = _words(res[0])[0]
+    root_words = _words(res[1])
+    root = "0x" + hex(root_words[0])[2:].rjust(40, "0") if root_words else None
+    recent = _fetch(_ll.SUBGRAPH_ID,
+                    "{ settlements(first: 3, orderBy: timestamp, orderDirection: desc) { timestamp "
+                    "borrower { id } debtCanceled collateralSeized transactionHash } }") or {}
+    return {"queue_count": count, "queue_root": root if count else None,
+            "settlements": recent.get("settlements") or []}
+
+
+def _rows_lido_queue(data: dict) -> list[dict]:
+    import numfmt as _nf
+    out = [{"rank": 1, "metric": "Borrowers in the settlement queue", "value": data.get("queue_count"),
+            "queue_root": data.get("queue_root"),
+            "note": "Read live from the Lido Lend controller; the queue root is the next borrower to settle."}]
+    for s in data.get("settlements") or []:
+        b = (s.get("borrower") or {}).get("id")
+        out.append({"rank": len(out) + 1, "metric": "Recent settlement", "borrower": b,
+                    "time": _iso(s.get("timestamp")),
+                    "debt_canceled_weth": _raw(s.get("debtCanceled"), 6),
+                    "collateral_seized_wsteth": s.get("collateralSeized"),
+                    "tx": s.get("transactionHash")})
+    return out
+
+
 def _lido_lend(low: str, n: int = TOP_N) -> dict | None:
     if _ADDRESS_RE.search(low):
         return None  # address-specific: that is the paid /lido-lend/position answer
     import lido_lend_intel as _ll
+    if _LL_ORACLE_RE.search(low):
+        sp = _spec(_ll.ORACLE, "Lido Lend oracle + Chainlink stETH/ETH (Ethereum RPC)", "ethereum",
+                   'eth_call Lido Lend oracle price() 0xa035b1fe; eth_call Chainlink stETH/ETH '
+                   'latestRoundData() 0xfeaf968c (block "latest")',
+                   _rows_lido_oracle,
+                   "stETH market price (Chainlink stETH/ETH) vs the Lido Lend oracle, live on Ethereum",
+                   "Paid POST /lido-lend returns the full market report with per-borrower health at both prices.")
+        sp["loader"] = _load_lido_oracle
+        sp["source_kind"] = "rpc"
+        return sp
+    if _LL_QUEUE_RE.search(low):
+        sp = _spec(_ll.SUBGRAPH_ID, "Lido Lend controller (Ethereum RPC) + Lido Lend subgraph", "ethereum",
+                   'eth_call controller settlementBorrowersCount() 0x139294b2 and '
+                   'nextSettlementBorrower(0) 0xb9c7a210; subgraph { settlements(first: 3, orderBy: timestamp, '
+                   'orderDirection: desc) { timestamp borrower { id } debtCanceled collateralSeized transactionHash } }',
+                   _rows_lido_queue,
+                   "Lido Lend settlement queue (live) and the latest settlements",
+                   "Paid POST /lido-lend returns the full settlement history and market state.")
+        sp["loader"] = _load_lido_queue
+        sp["source_kind"] = "rpc"
+        return sp
     return _spec(
         _ll.SUBGRAPH_ID, "Lido Lend", "ethereum",
         "{ _meta { block { number timestamp } } markets(first: 1) { totalSupply totalBorrow utilization "
@@ -391,7 +697,7 @@ def _lido_lend(low: str, n: int = TOP_N) -> dict | None:
 
 _SPECS: dict[str, Callable[..., dict | None]] = {
     "uniswap": _uniswap, "aave": _aave, "lending": _compound, "ens": _ens, "polymarket": _polymarket,
-    "lido-lend": _lido_lend,
+    "lido-lend": _lido_lend, "curve": _curve, "x402": _x402,
 }
 
 
@@ -460,6 +766,28 @@ def _cached_fetch(sid: str, query: str, timeout_s: float = TIMEOUT_S) -> tuple[d
     return data, False, (now if data is not None else None)
 
 
+def _cached_load(spec: dict) -> tuple[dict | None, bool, float | None]:
+    """Cache wrapper for on-chain (RPC) preview loaders, same TTLs as subgraph fetches."""
+    ck = ("loader", spec["scope"])
+    now = time.time()
+    with _cache_lock:
+        hit = _cache.get(ck)
+        if hit and hit[0] > now:
+            payload = hit[1]
+            if payload is None:
+                return None, True, None
+            return payload["data"], True, payload["at"]
+    try:
+        data = spec["loader"]()
+    except Exception as exc:
+        log.info("live_preview loader failed err=%s", type(exc).__name__)
+        data = None
+    now = time.time()
+    with _cache_lock:
+        _cache[ck] = (now + (TTL_S if data else NEG_TTL_S), {"data": data, "at": now} if data else None)
+    return data, False, (now if data else None)
+
+
 def build(topic: str, low_text: str, price: str = "$0.01", *, n: int = TOP_N, paid: bool = False) -> dict | None:
     """Return a `live_preview` (free, top-3) or `paid_result` (paid, up to 25 rows) dict,
     or None (disabled / no spec / failure / empty / stale index)."""
@@ -473,8 +801,11 @@ def build(topic: str, low_text: str, price: str = "$0.01", *, n: int = TOP_N, pa
         if spec is None:
             return None
         started = time.monotonic()
-        data, cached, at = _cached_fetch(spec["subgraph_id"], spec["query"],
-                                         PAID_TIMEOUT_S if paid else TIMEOUT_S)
+        if spec.get("loader"):
+            data, cached, at = _cached_load(spec)
+        else:
+            data, cached, at = _cached_fetch(spec["subgraph_id"], spec["query"],
+                                             PAID_TIMEOUT_S if paid else TIMEOUT_S)
         if not data:
             return None
         if spec.get("fallback") and not spec["rows"](data):
@@ -490,7 +821,7 @@ def build(topic: str, low_text: str, price: str = "$0.01", *, n: int = TOP_N, pa
             ts = int(meta_block.get("timestamp"))
         except (TypeError, ValueError):
             ts = None
-        if ts is not None and time.time() - ts > MAX_INDEX_AGE_S:
+        if ts is not None and not spec.get("loader") and time.time() - ts > MAX_INDEX_AGE_S:
             log.warning("live_preview stale index topic=%s sid=%s age_h=%.0f", topic,
                         spec["subgraph_id"][:8], (time.time() - ts) / 3600)
             return None
@@ -501,7 +832,9 @@ def build(topic: str, low_text: str, price: str = "$0.01", *, n: int = TOP_N, pa
             "label": ("live result (real rows from The Graph)" if paid
                       else "live data (real rows from The Graph, not an example)"),
             "scope": spec["scope"],
-            "source": {"subgraph_id": spec["subgraph_id"], "name": spec["name"], "network": spec["network"]},
+            "source": ({"kind": "rpc", "contract_or_subgraph": spec["subgraph_id"], "name": spec["name"],
+                        "network": spec["network"]} if spec.get("loader") else
+                       {"subgraph_id": spec["subgraph_id"], "name": spec["name"], "network": spec["network"]}),
             "query": spec["query"],
             "rows": rows,
             "row_count": len(rows),

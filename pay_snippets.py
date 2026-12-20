@@ -12,7 +12,7 @@ import json
 from typing import Any
 
 FREE_RULE = (
-    "Free: every unpaid request gets the live top-3 rows in `free_preview.live_preview` (no signup). "
+    "Free: every unpaid request gets a free preview (no signup). When a verified live query exists for the topic (Uniswap V3, Aave V3, Compound V3, ENS, Polymarket, Curve, x402, Lido Lend) it includes live top-3 rows in `free_preview.live_preview` with the query used; otherwise it is a source recommendation with an example query shape. "
     "POST / (A2A) with metadata.sender = your 0x wallet also gets 3 full answers/day. "
     "POST /route and the other paid endpoints cost the listed price per call, from the first call."
 )
