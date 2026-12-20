@@ -74,12 +74,12 @@ def test_credit_exhaustion_falls_back_to_xai_with_tool_round_trip(monkeypatch):
     monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
     err = FakeAnthropicError("Error code: 400 - Your credit balance is too low to access the Anthropic API", 400)
     rec = _Recorder([
-        {"id": "c1", "model": "grok-4-1-fast-non-reasoning",
+        {"id": "c1", "model": "grok-4.20-non-reasoning",
          "choices": [{"finish_reason": "tool_calls", "message": {"content": None, "tool_calls": [
              {"id": "call_1", "type": "function",
               "function": {"name": "search_subgraphs", "arguments": "{\"keyword\": \"aave\"}"}}]}}],
          "usage": {"prompt_tokens": 20, "completion_tokens": 7}},
-        {"id": "c2", "model": "grok-4-1-fast-non-reasoning",
+        {"id": "c2", "model": "grok-4.20-non-reasoning",
          "choices": [{"finish_reason": "stop", "message": {"content": "Aave is indexed."}}],
          "usage": {"prompt_tokens": 40, "completion_tokens": 5}},
     ])
@@ -114,7 +114,7 @@ def test_credit_exhaustion_falls_back_to_xai_with_tool_round_trip(monkeypatch):
     assert first["url"] == "https://api.x.ai/v1/chat/completions"
     assert first["headers"]["Authorization"] == "Bearer xai-test-key"
     body = first["json"]
-    assert body["model"] == "grok-4-1-fast-non-reasoning"
+    assert body["model"] == "grok-4.20-non-reasoning"
     assert body["messages"][0] == {"role": "system", "content": "You are GA"}
     assert body["tools"][0]["function"]["name"] == "search_subgraphs"
     assert "thinking" not in body and body["max_tokens"] == 1500

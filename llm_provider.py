@@ -33,7 +33,7 @@ log = logging.getLogger("graph-advocate")
 
 DEFAULT_XAI_BASE_URL = "https://api.x.ai/v1"
 DEFAULT_XAI_MODELS = {
-    "haiku": "grok-4-1-fast-non-reasoning",
+    "haiku": "grok-4.20-non-reasoning",
     "sonnet": "grok-4.3",
     "opus": "grok-4.20-reasoning",
 }
