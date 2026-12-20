@@ -5325,8 +5325,29 @@ GET /route (Accept: text/html) shows the same snippets; the status stays 402.
 | POST /tip                      | optional tip | Any amount |
 __PAID_PRICE_ROWS__
 
-All paid endpoints settle in USDC on Base via x402. Paid endpoints have no
-free tier — payment is required from call 1 regardless of sender metadata.
+All paid endpoints have no free tier — payment is required from call 1 regardless of sender metadata.
+
+## Two ways to pay
+
+Every paid endpoint accepts either:
+1. Prepaid API key (card / Stripe): buy a $5, $20 or $50 credit pack at https://graphadvocate.com
+   or POST https://graphadvocate.com/billing/checkout {"pack_usd": 5}. After checkout the key
+   ga_live_... is shown once on graphadvocate.com. Send it as `X-API-Key: ga_live_...` or
+   `Authorization: Bearer ga_live_...`. Balance: GET https://graphadvocate.com/keys/balance.
+2. x402: pay per call in USDC on Base (eip155:8453), no signup.
+
+Repeat-polling feeds (no LLM, POST JSON or GET query params, $0.01 each):
+- POST/GET /v1/lido-lend/risk   max_hf, limit
+- POST/GET /v1/aave/watch       mode=liquidations|rates, chain, min_usd, limit
+- POST/GET /v1/uniswap/pools    chain, token, sort_by=volume|tvl|fees, limit
+
+Every paid response also includes: schema_version, rows, total_rows, subgraph_id,
+graphql_query, block_number, timestamp, payment_method (x402 | api_key | free).
+
+```bash
+curl -X POST https://graphadvocate.com/v1/lido-lend/risk -H "Content-Type: application/json" \
+  -H "X-API-Key: ga_live_YOUR_KEY" -d '{"max_hf": 1.05, "limit": 25}'
+```
 
 ## Routing services
 
