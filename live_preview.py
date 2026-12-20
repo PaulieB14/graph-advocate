@@ -336,16 +336,24 @@ def is_volume_24h_request(text: str | None) -> bool:
 
 
 
+_TOP_TOKENS_QUERY = "{ tokens(first: 1000, orderBy: volumeUSD, orderDirection: desc) { id symbol volumeUSD } }"
+
+
 def _uniswap_token_spec(sid: str, name: str, chain: str, token: str, n: int) -> dict | None:
     """Pools containing `token`, resolved to the highest-volume token with that symbol
     (symbols are not unique: fake PEPE tokens exist), ranked by lifetime volume."""
     if not re.fullmatch(r"[A-Z0-9]{2,12}", token):
         return None
-    tq = ('{ tokens(first: 1, where: { symbol: "%s" }, orderBy: volumeUSD, orderDirection: desc) '
-          '{ id symbol } }' % token)
-    tdata, _, _ = _cached_fetch(sid, tq)
-    toks = (tdata or {}).get("tokens") or []
-    tid = (toks[0].get("id") or "").lower() if toks else ""
+    # Filtering tokens by symbol and ordering by volumeUSD takes ~4s on the gateway (over the
+    # 3.5s preview timeout). The top-1000 tokens by volume come back in ~1s and are cached per
+    # subgraph, so resolve the symbol from that list instead.
+    tdata, _, _ = _cached_fetch(sid, _TOP_TOKENS_QUERY)
+    best = None
+    for t in (tdata or {}).get("tokens") or []:
+        if (t.get("symbol") or "").upper() == token:
+            if best is None or float(t.get("volumeUSD") or 0) > float(best.get("volumeUSD") or 0):
+                best = t
+    tid = ((best or {}).get("id") or "").lower()
     if not re.fullmatch(r"0x[0-9a-f]{40}", tid):
         return None
     fields = "id feeTier volumeUSD totalValueLockedUSD token0 { symbol } token1 { symbol }"
