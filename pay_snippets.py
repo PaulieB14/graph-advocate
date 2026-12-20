@@ -65,10 +65,17 @@ def how_to_pay(url: str, body: dict | None, price: str, method: str = "POST") ->
         'npx -y graph-advocate-mcp   # tools: route_data_request ($0.01), preflight_price (free), check_quota (free)\n'
         "# The MCP holds no key: it returns the 402 challenge as data; your wallet/x402 skill settles it."
     )
+    api_key = (
+        f"# Or pay with a prepaid API key (no wallet required; debit {price} per call):\n"
+        f"curl -X {method} {url} -H 'content-type: application/json' "
+        f"-H 'Authorization: Bearer ga_live_YOUR_KEY' -d '{body_json}'\n"
+        "# Check balance: GET https://graphadvocate.com/keys/balance  |  "
+        "Top up: POST https://graphadvocate.com/billing/checkout"
+    )
     return {
-        "one_step": (f"Give any x402 client a Base wallet with >= {price} USDC and call this URL: it reads the 402, "
-                     "signs a gas-free USDC authorization, retries, and returns the paid result. "
-                     "No account, no API key."),
+        "one_step": (f"Pay via x402 (Base wallet with >= {price} USDC; client reads the 402, signs, and retries "
+                     "with no account) OR pass a prepaid API key via 'Authorization: Bearer ga_...' / 'X-API-Key: ga_...'."),
+        "prepaid_api_key": api_key,
         "price": price,
         "network": "Base mainnet (eip155:8453), asset USDC 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
         "free": FREE_RULE,

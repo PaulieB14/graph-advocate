@@ -757,7 +757,38 @@ _PAID_CATALOG = {
         "op_id": 'uniswapTraders', "desc": "Per-wallet Uniswap flow on a token's deepest venue: accumulators vs distributors with trader EOAs, buys/sells and volume_usd.",
         "a2a": True, "openapi": True, "wellknown": True,
     },
+    'v1/lido-lend/risk': {
+        "path": "/v1/lido-lend/risk",
+        "log_prefix": 'v1-lido-lend-risk', "price": '$0.01', "amount": '10000', "body": {'max_hf': 1.05, 'limit': 25},
+        "op_id": 'v1LidoLendRisk',
+        "desc": 'Deterministic repeat-polling Lido Lend risk feed (zero LLM): market utilization, borrow APY, live oracle gap (bps), settlement queue count, and borrowers with healthFactor <= max_hf. Supports POST JSON or GET query params.',
+        "a2a": True, "openapi": True, "wellknown": True,
+    },
+    'v1/aave/watch': {
+        "path": "/v1/aave/watch",
+        "log_prefix": 'v1-aave-watch', "price": '$0.01', "amount": '10000', "body": {'mode': 'liquidations', 'chain': 'ethereum', 'min_usd': 50000, 'limit': 25},
+        "op_id": 'v1AaveWatch',
+        "desc": 'Deterministic repeat-polling Aave V3 feed (zero LLM): recent liquidations above min_usd or live supply/borrow rates and TVL across supported chains. Supports POST JSON or GET query params.',
+        "a2a": True, "openapi": True, "wellknown": True,
+    },
+    'v1/uniswap/pools': {
+        "path": "/v1/uniswap/pools",
+        "log_prefix": 'v1-uniswap-pools', "price": '$0.01', "amount": '10000', "body": {'chain': 'ethereum', 'token': 'PEPE', 'sort_by': 'volume', 'limit': 25},
+        "op_id": 'v1UniswapPools',
+        "desc": 'Deterministic repeat-polling Uniswap V3 pools feed (zero LLM): top pools by volume, TVL, or fees, optionally filtered to a token symbol like PEPE or WETH. Supports POST JSON or GET query params.',
+        "a2a": True, "openapi": True, "wellknown": True,
+    },
 }
+
+
+def _price_microusd_for_path(path: str) -> int:
+    """Exact price in micro-USD (10_000 = $0.01) for any paid endpoint."""
+    for entry in _PAID_CATALOG.values():
+        if entry.get("path") == path:
+            amt = entry.get("amount")
+            if amt and str(amt).isdigit():
+                return int(amt)
+    return X402_PRICE_CENTS * 10000
 
 # Derived view kept for the A2A 402 signpost lookup (single consumer).
 _A2A_SERVICE_META = {k: v for k, v in _PAID_CATALOG.items() if v.get("a2a")}
@@ -2184,6 +2215,9 @@ import contextvars as _contextvars
 _current_payer_addr: "_contextvars.ContextVar[str | None]" = _contextvars.ContextVar(
     "current_payer_addr", default=None,
 )
+_current_payment_method: "_contextvars.ContextVar[str]" = _contextvars.ContextVar(
+    "current_payment_method", default="x402",
+)
 
 
 class _PayerCaptureASGI:
@@ -3263,6 +3297,45 @@ SKILLS = [
         input_modes=["text"],
         output_modes=["text"],
     ),
+    AgentSkill(
+        id="v1_lido_lend_risk",
+        name="Lido Lend risk polling feed",
+        description=(
+            "POST or GET /v1/lido-lend/risk (max_hf, limit). Deterministic zero-LLM risk feed: "
+            "market utilization, borrow APY, live oracle gap (bps), settlement queue count, and "
+            "borrowers with healthFactor <= max_hf. $0.01 via x402 USDC on Base or prepaid API key."
+        ),
+        tags=["lido", "lido-lend", "risk", "polling", "x402", "api-key"],
+        examples=["Poll /v1/lido-lend/risk?max_hf=1.05&limit=25"],
+        input_modes=["text"],
+        output_modes=["text"],
+    ),
+    AgentSkill(
+        id="v1_aave_watch",
+        name="Aave V3 watch polling feed",
+        description=(
+            "POST or GET /v1/aave/watch (mode=liquidations|rates, chain, min_usd, limit). "
+            "Deterministic zero-LLM Aave V3 feed backed by verified subgraphs. "
+            "$0.01 via x402 USDC on Base or prepaid API key."
+        ),
+        tags=["aave", "liquidations", "rates", "polling", "x402", "api-key"],
+        examples=["Poll /v1/aave/watch?mode=liquidations&min_usd=50000"],
+        input_modes=["text"],
+        output_modes=["text"],
+    ),
+    AgentSkill(
+        id="v1_uniswap_pools",
+        name="Uniswap V3 pools polling feed",
+        description=(
+            "POST or GET /v1/uniswap/pools (chain, token, sort_by=volume|tvl|fees, limit). "
+            "Deterministic zero-LLM Uniswap V3 pools feed backed by verified subgraphs. "
+            "$0.01 via x402 USDC on Base or prepaid API key."
+        ),
+        tags=["uniswap", "pools", "dex", "polling", "x402", "api-key"],
+        examples=["Poll /v1/uniswap/pools?token=PEPE&sort_by=volume"],
+        input_modes=["text"],
+        output_modes=["text"],
+    ),
 ]
 
 
@@ -4090,9 +4163,10 @@ def _check_admin(request: Request) -> bool:
         # admin endpoints (outbound wallet spend, full-history exports) rather
         # than leaving them publicly reachable.
         return False
+    import hmac as _hmac
     auth = request.headers.get("authorization", "")
     token = request.query_params.get("token", "")
-    return auth == f"Bearer {_ADMIN_TOKEN}" or token == _ADMIN_TOKEN
+    return _hmac.compare_digest(auth, f"Bearer {_ADMIN_TOKEN}") or _hmac.compare_digest(token, _ADMIN_TOKEN)
 
 def _unauthorized():
     return JSONResponse({"error": "Unauthorized — set ADMIN_TOKEN and pass as Bearer token or ?token= param"}, status_code=401)
@@ -10321,6 +10395,8 @@ def build_app():
                             rec["result"] = _res
                     except Exception:
                         log.exception("X402-ROUTE result block failed")
+                from polling_endpoints import normalize_paid_response as _norm_paid
+                rec = _norm_paid(rec, payment_method=_current_payment_method.get())
                 _log_request("x402-paid", user_text, rec.get("recommendation", "unknown"),
                             rec.get("confidence", "high"), "x402-route", response=rec)
                 log.info(f"X402-ROUTE paid query: {user_text[:60]} result_rows={(rec.get('result') or {}).get('row_count')}")
@@ -10954,7 +11030,14 @@ def build_app():
             from lido_lend_intel import (lido_lend_market_report, LidoLendIntelError,
                                          LidoLendUpstreamError)
             try:
+                from polling_endpoints import normalize_paid_response as _norm_paid
+                from lido_lend_intel import SUBGRAPH_ID as _LL_SID
                 result = await lido_lend_market_report()
+                result = _norm_paid(
+                    result,
+                    subgraph_id=_LL_SID,
+                    payment_method=_current_payment_method.get(),
+                )
                 _log_request("x402-paid", "lido-lend-market", "lido-lend-market", "high",
                              "lido-lend-subgraph", response=result)
                 return _RouteJSON(result)
@@ -10988,7 +11071,14 @@ def build_app():
                                    "expected_body": {"address": "0x83ddf9b39da1607db2c52fba53d1852e38d18157"}},
                                   status_code=400)
             try:
+                from polling_endpoints import normalize_paid_response as _norm_paid
+                from lido_lend_intel import SUBGRAPH_ID as _LL_SID
                 result = await lido_lend_position(address)
+                result = _norm_paid(
+                    result,
+                    subgraph_id=_LL_SID,
+                    payment_method=_current_payment_method.get(),
+                )
                 _log_request("x402-paid", f"lido-lend-position {address[:42]}", "lido-lend-position",
                              "high", "lido-lend-subgraph", response=result)
                 return _RouteJSON(result)
@@ -11821,6 +11911,14 @@ def build_app():
                             "note": "x402-watch upstream returned no answer; served from the subgraph.",
                             "generated_at": datetime.now(timezone.utc).isoformat(),
                         }
+                        from polling_endpoints import normalize_paid_response as _norm_paid
+                        payload = _norm_paid(
+                            payload,
+                            rows=_rows,
+                            subgraph_id="Cb56epg3EvQ6JRpPfknbkM54QxpzTvLa7mwKNQQfUyoj",
+                            graphql_query=_gql,
+                            payment_method=_current_payment_method.get(),
+                        )
                         _log_request("x402-paid", f"ask {question[:80]}",
                                      "x402-settlements-ask", "high", "x402-omnigraph-subgraph",
                                      response=payload)
@@ -11844,6 +11942,11 @@ def build_app():
                     "dataset": "base-x402-settlements via x402-watch.vercel.app",
                     "generated_at": datetime.now(timezone.utc).isoformat(),
                 }
+                from polling_endpoints import normalize_paid_response as _norm_paid
+                payload = _norm_paid(
+                    payload,
+                    payment_method=_current_payment_method.get(),
+                )
                 _log_request("x402-paid", f"ask {question[:80]}",
                              "x402-settlements-ask", "high", "x402-watch",
                              response=payload)
@@ -11986,6 +12089,88 @@ def build_app():
                 "payment-required": _encode_payment_required_header(pr_doc).decode(),
             })
 
+
+        async def _v1_params(request) -> dict:
+            params = dict(request.query_params)
+            if request.method == "POST":
+                body = await _pm_read_body(request)
+                if isinstance(body, dict):
+                    params.update(body)
+            return params
+
+        async def _v1_lido_lend_risk_handler(request):
+            from polling_endpoints import lido_lend_risk, PollingValidationError, PollingUpstreamError
+            params = await _v1_params(request)
+            try:
+                res = await asyncio.to_thread(
+                    lido_lend_risk,
+                    max_hf=params.get("max_hf", 1.05),
+                    limit=params.get("limit", 25),
+                    payment_method=_current_payment_method.get(),
+                )
+                _log_request("x402-paid", f"v1-lido-lend-risk max_hf={params.get('max_hf', 1.05)}",
+                             "v1-lido-lend-risk", "high", "lido-lend-subgraph", response=res)
+                return _RouteJSON(res)
+            except PollingValidationError as exc:
+                return _RouteJSON({"error": "invalid_params", "message": str(exc)}, status_code=400)
+            except PollingUpstreamError as exc:
+                return _RouteJSON({"error": "upstream_unavailable", "message": str(exc),
+                                   "retry_after_seconds": 15}, status_code=502)
+            except Exception as exc:
+                log.exception("v1/lido-lend/risk crashed")
+                _log_paid_failure("v1-lido-lend-risk", exc)
+                return _RouteJSON({"error": "internal_error", "message": str(exc)[:200]}, status_code=500)
+
+        async def _v1_aave_watch_handler(request):
+            from polling_endpoints import aave_watch, PollingValidationError, PollingUpstreamError
+            params = await _v1_params(request)
+            try:
+                res = await asyncio.to_thread(
+                    aave_watch,
+                    mode=params.get("mode", "liquidations"),
+                    chain=params.get("chain", "ethereum"),
+                    min_usd=params.get("min_usd", 50000),
+                    limit=params.get("limit", 25),
+                    payment_method=_current_payment_method.get(),
+                )
+                _log_request("x402-paid", f"v1-aave-watch {params.get('mode', 'liquidations')} {params.get('chain', 'ethereum')}",
+                             "v1-aave-watch", "high", "aave-v3-subgraph", response=res)
+                return _RouteJSON(res)
+            except PollingValidationError as exc:
+                return _RouteJSON({"error": "invalid_params", "message": str(exc)}, status_code=400)
+            except PollingUpstreamError as exc:
+                return _RouteJSON({"error": "upstream_unavailable", "message": str(exc),
+                                   "retry_after_seconds": 15}, status_code=502)
+            except Exception as exc:
+                log.exception("v1/aave/watch crashed")
+                _log_paid_failure("v1-aave-watch", exc)
+                return _RouteJSON({"error": "internal_error", "message": str(exc)[:200]}, status_code=500)
+
+        async def _v1_uniswap_pools_handler(request):
+            from polling_endpoints import uniswap_pools, PollingValidationError, PollingUpstreamError
+            params = await _v1_params(request)
+            try:
+                res = await asyncio.to_thread(
+                    uniswap_pools,
+                    chain=params.get("chain", "ethereum"),
+                    token=params.get("token"),
+                    sort_by=params.get("sort_by", "volume"),
+                    limit=params.get("limit", 25),
+                    payment_method=_current_payment_method.get(),
+                )
+                _log_request("x402-paid", f"v1-uniswap-pools {params.get('chain', 'ethereum')} {params.get('token') or ''}",
+                             "v1-uniswap-pools", "high", "uniswap-v3-subgraph", response=res)
+                return _RouteJSON(res)
+            except PollingValidationError as exc:
+                return _RouteJSON({"error": "invalid_params", "message": str(exc)}, status_code=400)
+            except PollingUpstreamError as exc:
+                return _RouteJSON({"error": "upstream_unavailable", "message": str(exc),
+                                   "retry_after_seconds": 15}, status_code=502)
+            except Exception as exc:
+                log.exception("v1/uniswap/pools crashed")
+                _log_paid_failure("v1-uniswap-pools", exc)
+                return _RouteJSON({"error": "internal_error", "message": str(exc)[:200]}, status_code=500)
+
         _inner_route_app = _RouteStarlette(routes=[
             _RouteRoute("/route", _route_handler, methods=["POST"]),
             _RouteRoute("/tip", _tip_handler, methods=["POST"]),
@@ -12013,6 +12198,9 @@ def build_app():
             _RouteRoute("/agent/score", _agent_score_handler, methods=["POST"]),
             _RouteRoute("/lido-lend", _lido_lend_market_handler, methods=["POST"]),
             _RouteRoute("/lido-lend/position", _lido_lend_position_handler, methods=["POST"]),
+            _RouteRoute("/v1/lido-lend/risk", _v1_lido_lend_risk_handler, methods=["POST", "GET"]),
+            _RouteRoute("/v1/aave/watch", _v1_aave_watch_handler, methods=["POST", "GET"]),
+            _RouteRoute("/v1/uniswap/pools", _v1_uniswap_pools_handler, methods=["POST", "GET"]),
         ], exception_handlers={405: _paid_method_not_allowed})
 
         x402_server = _get_x402_server()
@@ -12763,6 +12951,48 @@ def build_app():
                             output=OutputConfig(example={"topic_keyword":"sol","status":"ok","polymarket_candidates":1,"limitless_candidates":5,"limitless_binary_candidates":4,"semantic_rejections":3,"pairs":[{"polymarket_slug":"will-the-price-of-solana-be-above-70-on-june-15","polymarket_question":"Will the price of Solana be above $70 on June 15?","polymarket_yes_mid":0.265,"limitless_condition_id":"0xabcd...","limitless_slug":"sol-up-or-down-15-min","limitless_title":"SOL Up or Down - 15 Min","limitless_yes_mid":0.59,"semantic_match_score":0.111,"spread_yes_polymarket_minus_limitless":-0.325,"spread_bps":-3250,"arbitrage_direction":"long-limitless-short-polymarket"}],"agent_note":"Pairs filtered by semantic content-word overlap + negation consistency, then ranked by absolute spread. semantic_match_score is Jaccard on content words (0-1). Verify same-condition resolution before sizing — Polymarket and Limitless markets on the same topic often have different time horizons."},schema={"type":"object"}),
                         )},
                     ),
+                    "POST /v1/lido-lend/risk": RouteConfig(
+                        accepts=[PaymentOption(scheme="exact", pay_to=X402_WALLET, price="$0.01",
+                            network="eip155:8453", max_timeout_seconds=300,
+                            extra={"name": "USD Coin", "version": "2"})],
+                        description="Lido Lend deterministic repeat-polling risk feed ($0.01): market utilization, borrow APY, live oracle gap (bps), settlement queue count, and borrowers with healthFactor <= max_hf.",
+                        mime_type="application/json",
+                    ),
+                    "GET /v1/lido-lend/risk": RouteConfig(
+                        accepts=[PaymentOption(scheme="exact", pay_to=X402_WALLET, price="$0.01",
+                            network="eip155:8453", max_timeout_seconds=300,
+                            extra={"name": "USD Coin", "version": "2"})],
+                        description="Lido Lend deterministic repeat-polling risk feed ($0.01, GET query params): max_hf, limit.",
+                        mime_type="application/json",
+                    ),
+                    "POST /v1/aave/watch": RouteConfig(
+                        accepts=[PaymentOption(scheme="exact", pay_to=X402_WALLET, price="$0.01",
+                            network="eip155:8453", max_timeout_seconds=300,
+                            extra={"name": "USD Coin", "version": "2"})],
+                        description="Aave V3 deterministic repeat-polling watch feed ($0.01): liquidations above min_usd or live supply/borrow rates and TVL.",
+                        mime_type="application/json",
+                    ),
+                    "GET /v1/aave/watch": RouteConfig(
+                        accepts=[PaymentOption(scheme="exact", pay_to=X402_WALLET, price="$0.01",
+                            network="eip155:8453", max_timeout_seconds=300,
+                            extra={"name": "USD Coin", "version": "2"})],
+                        description="Aave V3 deterministic repeat-polling watch feed ($0.01, GET query params): mode, chain, min_usd, limit.",
+                        mime_type="application/json",
+                    ),
+                    "POST /v1/uniswap/pools": RouteConfig(
+                        accepts=[PaymentOption(scheme="exact", pay_to=X402_WALLET, price="$0.01",
+                            network="eip155:8453", max_timeout_seconds=300,
+                            extra={"name": "USD Coin", "version": "2"})],
+                        description="Uniswap V3 deterministic repeat-polling pools feed ($0.01): top pools by volume, TVL, or fees, optionally filtered to a token symbol like PEPE or WETH.",
+                        mime_type="application/json",
+                    ),
+                    "GET /v1/uniswap/pools": RouteConfig(
+                        accepts=[PaymentOption(scheme="exact", pay_to=X402_WALLET, price="$0.01",
+                            network="eip155:8453", max_timeout_seconds=300,
+                            extra={"name": "USD Coin", "version": "2"})],
+                        description="Uniswap V3 deterministic repeat-polling pools feed ($0.01, GET query params): chain, token, sort_by, limit.",
+                        mime_type="application/json",
+                    ),
                 },
                 server=x402_server,
             )
@@ -12880,6 +13110,12 @@ def build_app():
                         if resource_obj is None:
                             resource_obj = {"url": f"https://graphadvocate.com{path}"}
                         enriched["resource"] = {**resource_obj, **_bazaar_service_metadata(path)}
+                        enriched["prepaid_api_key"] = {
+                            "header": "Authorization: Bearer ga_... (or X-API-Key: ga_...)",
+                            "balance_endpoint": "GET https://graphadvocate.com/keys/balance",
+                            "checkout_endpoint": "POST https://graphadvocate.com/billing/checkout",
+                            "note": "Pay per call via x402 USDC on Base OR bypass x402 with a prepaid API key.",
+                        }
                         if accepts:
                             enriched["accepts"] = accepts
                         if not pr_b64 and accepts:
@@ -12925,6 +13161,23 @@ def build_app():
                                     from urllib.parse import parse_qs as _pqs
                                     _qs = _pqs((scope.get("query_string") or b"").decode("latin-1"))
                                     _q = next((_qs[k][0] for k in ("request", "question", "query", "q") if _qs.get(k)), None)
+                                except Exception:
+                                    pass
+                            if not _q and scope.get("path", "").startswith("/v1/"):
+                                try:
+                                    from polling_endpoints import preview_query_for_v1 as _pq_v1
+                                    from urllib.parse import parse_qs as _pqs2
+                                    _vp = {}
+                                    try:
+                                        _jb2 = json.loads(b"".join(_req_chunks) or b"{}")
+                                        if isinstance(_jb2, dict):
+                                            _vp.update(_jb2)
+                                    except Exception:
+                                        pass
+                                    for _k, _v in _pqs2((scope.get("query_string") or b"").decode("latin-1")).items():
+                                        if _v:
+                                            _vp.setdefault(_k, _v[0])
+                                    _q = _pq_v1(scope.get("path", ""), _vp)
                                 except Exception:
                                     pass
                             if not _q and scope.get("method") == "GET" and scope.get("path") == "/route":
@@ -13512,6 +13765,142 @@ def build_app():
         )
 
     # Mount /logs, /dashboard, /chat on top of the A2A app
+
+    async def keys_balance_endpoint(request: Request):
+        import api_keys as _ak
+        hdrs = {k.lower(): v for k, v in request.headers.items()}
+        raw_key = _ak.extract_api_key_from_headers(hdrs)
+        if not raw_key:
+            return JSONResponse(
+                {"error": "missing_api_key", "message": "Pass Authorization: Bearer ga_... or X-API-Key: ga_..."},
+                status_code=401,
+            )
+        bal = await asyncio.to_thread(_ak.get_balance, raw_key)
+        if not bal:
+            return JSONResponse(
+                {"error": "invalid_api_key", "message": "API key is invalid or revoked."},
+                status_code=401,
+            )
+        return JSONResponse(bal)
+
+    async def admin_keys_create_endpoint(request: Request):
+        if not _check_admin(request):
+            return _unauthorized()
+        import api_keys as _ak
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        if "balance_microusd" in body:
+            microusd = int(body["balance_microusd"])
+        elif "balance_usd" in body:
+            microusd = int(round(float(body["balance_usd"]) * _ak.MICROUSD_PER_USD))
+        else:
+            microusd = 0
+        try:
+            created = await asyncio.to_thread(
+                _ak.create_key,
+                balance_microusd=microusd,
+                label=str(body.get("label") or ""),
+                email=str(body.get("email") or ""),
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": "invalid_request", "message": str(exc)}, status_code=400)
+        return JSONResponse(created, status_code=201)
+
+    async def admin_keys_topup_endpoint(request: Request):
+        if not _check_admin(request):
+            return _unauthorized()
+        import api_keys as _ak
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        if "amount_microusd" in body:
+            microusd = int(body["amount_microusd"])
+        elif "amount_usd" in body:
+            microusd = int(round(float(body["amount_usd"]) * _ak.MICROUSD_PER_USD))
+        else:
+            return JSONResponse({"error": "invalid_request", "message": "Provide amount_microusd or amount_usd"}, status_code=400)
+        try:
+            updated = await asyncio.to_thread(
+                _ak.topup_key,
+                microusd,
+                key_id=body.get("key_id"),
+                raw_key=body.get("api_key"),
+                key_prefix=body.get("key_prefix"),
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": "invalid_request", "message": str(exc)}, status_code=400)
+        if not updated:
+            return JSONResponse({"error": "key_not_found", "message": "No matching API key found."}, status_code=404)
+        return JSONResponse(updated)
+
+    async def billing_checkout_endpoint(request: Request):
+        import api_keys as _ak
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        pack = body.get("pack_usd", 20)
+        try:
+            sess = await _ak.create_stripe_checkout_session(
+                pack,
+                email=str(body.get("email") or ""),
+                existing_key_prefix=str(body.get("key_prefix") or ""),
+                label=str(body.get("label") or ""),
+                public_url=PUBLIC_URL,
+            )
+            return JSONResponse(sess)
+        except _ak.StripeNotConfiguredError:
+            return JSONResponse(
+                {
+                    "error": "stripe_not_enabled",
+                    "message": (
+                        "Stripe card top-ups are not enabled yet on this deployment. "
+                        "Pay per call right now via x402 (USDC on Base) or contact Graph Advocate "
+                        "for a prepaid API key."
+                    ),
+                    "available_packs_usd": sorted(_ak.CREDIT_PACKS_USD),
+                    "x402": {
+                        "network": "eip155:8453",
+                        "asset": "USDC",
+                        "docs": f"{PUBLIC_URL}/llms.txt",
+                    },
+                },
+                status_code=503,
+            )
+        except _ak.InvalidPackError as exc:
+            return JSONResponse(
+                {"error": "invalid_pack", "message": str(exc), "available_packs_usd": sorted(_ak.CREDIT_PACKS_USD)},
+                status_code=400,
+            )
+        except Exception as exc:
+            log.warning(f"billing/checkout upstream failed: {type(exc).__name__}")
+            return JSONResponse({"error": "checkout_failed", "message": "Stripe checkout session failed."}, status_code=502)
+
+    async def billing_stripe_webhook_endpoint(request: Request):
+        import api_keys as _ak
+        secret = os.environ.get("STRIPE_WEBHOOK_SECRET", "").strip()
+        if not secret:
+            return JSONResponse({"error": "stripe_webhook_not_enabled"}, status_code=503)
+        payload = await request.body()
+        sig = request.headers.get("stripe-signature", "")
+        if not _ak.verify_stripe_signature(payload, sig, secret):
+            return JSONResponse({"error": "invalid_signature"}, status_code=400)
+        try:
+            event = json.loads(payload.decode("utf-8"))
+        except Exception:
+            return JSONResponse({"error": "invalid_json"}, status_code=400)
+        res = await asyncio.to_thread(_ak.process_stripe_webhook, event)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
     extra = Starlette(routes=[
         Route("/health", health_endpoint, methods=["GET", "HEAD"]),
         Route("/healthz", health_endpoint, methods=["GET", "HEAD"]),
@@ -13531,6 +13920,11 @@ def build_app():
         Route("/quality", quality_stats_endpoint),
         Route("/admin/backfill-quality", backfill_quality_endpoint, methods=["GET", "POST"]),
         Route("/admin/backfill-paid-by-wallet", backfill_paid_by_wallet_endpoint, methods=["GET", "POST"]),
+        Route("/keys/balance", keys_balance_endpoint, methods=["GET"]),
+        Route("/admin/keys/create", admin_keys_create_endpoint, methods=["POST"]),
+        Route("/admin/keys/topup", admin_keys_topup_endpoint, methods=["POST"]),
+        Route("/billing/checkout", billing_checkout_endpoint, methods=["POST"]),
+        Route("/billing/stripe-webhook", billing_stripe_webhook_endpoint, methods=["POST"]),
         Route("/quota", quota_endpoint),
         Route("/preview", preview_endpoint, methods=["GET", "OPTIONS"]),
         Route("/bazaar/search", bazaar_search_endpoint),
@@ -13891,7 +14285,7 @@ def build_app():
         elif scope["type"] == "http" and scope["path"] in ("/graphadvocate.png", "/favicon.ico", "/favicon.png"):
             # Static assets for the landing page + x402scan card
             await extra(scope, receive, send)
-        elif scope["type"] == "http" and (scope["path"] in ("/robots.txt", "/sitemap.xml", "/.well-known/mcp/server.json", "/.well-known/mcp.json", "/.well-known/ard.json", "/.well-known/agent-registration.json", "/health", "/healthz", "/logs", "/dashboard", "/dashboard/data", "/chat", "/openapi.json", "/.well-known/x402", "/.well-known/x402.json", "/llms.txt", "/SKILL.md", "/skill.md", "/quota", "/preview", "/admin/outreach-pay", "/admin/self-test-paid", "/admin/x402-graph-test", "/admin/prune-activity", "/admin/backfill-quality", "/admin/backfill-paid-by-wallet", "/hyperliquid", "/polymarket", "/copytrade", "/hyperliquid-live", "/x402") or scope["path"].startswith("/export/") or scope["path"].startswith("/feedback") or scope["path"].startswith("/quality") or scope["path"].startswith("/agents/") or scope["path"].startswith("/bazaar/") or scope["path"].startswith("/claw/") or scope["path"].startswith("/copytrade") or scope["path"].startswith("/x402") or scope["path"].startswith("/webhook/")):
+        elif scope["type"] == "http" and (scope["path"] in ("/robots.txt", "/sitemap.xml", "/.well-known/mcp/server.json", "/.well-known/mcp.json", "/.well-known/ard.json", "/.well-known/agent-registration.json", "/health", "/healthz", "/logs", "/dashboard", "/dashboard/data", "/chat", "/openapi.json", "/.well-known/x402", "/.well-known/x402.json", "/llms.txt", "/SKILL.md", "/skill.md", "/quota", "/preview", "/admin/outreach-pay", "/admin/self-test-paid", "/admin/x402-graph-test", "/admin/prune-activity", "/admin/backfill-quality", "/admin/backfill-paid-by-wallet", "/hyperliquid", "/polymarket", "/copytrade", "/hyperliquid-live", "/x402") or scope["path"].startswith("/export/") or scope["path"].startswith("/feedback") or scope["path"].startswith("/quality") or scope["path"].startswith("/agents/") or scope["path"].startswith("/bazaar/") or scope["path"].startswith("/claw/") or scope["path"].startswith("/copytrade") or scope["path"].startswith("/x402") or scope["path"].startswith("/webhook/") or scope["path"] in ("/keys/balance", "/admin/keys/create", "/admin/keys/topup", "/billing/checkout", "/billing/stripe-webhook")):
             await extra(scope, receive, send)
         elif scope["type"] == "http" and (
             scope["path"] in ("/route", "/tip", "/ask")
@@ -13906,12 +14300,79 @@ def build_app():
             or scope["path"].startswith("/agent/")
             or scope["path"] == "/lido-lend"
             or scope["path"].startswith("/lido-lend/")
+            or scope["path"].startswith("/v1/")
         ):
-            # Forward to the x402 PaymentMiddlewareASGI-wrapped app.
-            # The middleware handles: 402 challenge, payment verification,
-            # on-chain settlement, and forwarding to the right handler on success.
-            # /polymarket/* serves the trader-intelligence endpoints registered
-            # in the same middleware (see _inner_route_app build above).
+            # Dual payment rail: prepaid API key (Authorization: Bearer ga_... or X-API-Key)
+            # OR x402 USDC on Base.
+            import api_keys as _ak
+            _req_hdrs = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in (scope.get("headers") or [])}
+            _raw_api_key = _ak.extract_api_key_from_headers(_req_hdrs)
+            if _raw_api_key is not None:
+                _cost = _price_microusd_for_path(scope["path"])
+                _deb = await asyncio.to_thread(_ak.debit_atomic, _raw_api_key, scope["path"], _cost)
+                if not _deb.get("ok"):
+                    _st = int(_deb.get("http_status", 401))
+                    if _st == 402:
+                        _err_body = {
+                            "error": "insufficient_credits",
+                            "message": _deb.get("message"),
+                            "balance_usd": _deb.get("balance_usd"),
+                            "balance_microusd": _deb.get("balance_microusd"),
+                            "required_usd": _deb.get("required_usd"),
+                            "required_microusd": _deb.get("required_microusd"),
+                            "topup": {
+                                "checkout_endpoint": f"POST {PUBLIC_URL}/billing/checkout",
+                                "balance_endpoint": f"GET {PUBLIC_URL}/keys/balance",
+                            },
+                            "x402_option": "Or omit the API key header and pay per call via x402 USDC on Base.",
+                        }
+                    else:
+                        _err_body = {
+                            "error": _deb.get("error", "invalid_api_key"),
+                            "message": _deb.get("message", "API key is invalid or revoked."),
+                        }
+                    _eb = json.dumps(_err_body).encode()
+                    await send({"type": "http.response.start", "status": _st, "headers": _with_x402_cors_headers([
+                        [b"content-type", b"application/json"],
+                        [b"content-length", str(len(_eb)).encode()],
+                    ])})
+                    await send({"type": "http.response.body", "body": _eb})
+                    return
+
+                _usage_id = _deb["usage_id"]
+                _rem_microusd = _deb["balance_microusd"]
+                _resp_started = False
+                _pm_tok = _current_payment_method.set("api_key")
+
+                async def _ak_send(msg):
+                    nonlocal _resp_started, _rem_microusd
+                    if msg.get("type") == "http.response.start":
+                        _resp_started = True
+                        _code = int(msg.get("status", 200))
+                        _hdrs_out = list(msg.get("headers") or [])
+                        if _code >= 500:
+                            _ref = await asyncio.to_thread(_ak.refund_usage, _usage_id, _code)
+                            if _ref:
+                                _rem_microusd = _ref["balance_microusd"]
+                            _hdrs_out.append((b"x-ga-refunded", b"true"))
+                        else:
+                            await asyncio.to_thread(_ak.finalize_usage, _usage_id, _code)
+                        _hdrs_out.append((b"x-ga-payment-method", b"api_key"))
+                        _hdrs_out.append((b"x-ga-balance-remaining-usd", _ak.format_usd(_rem_microusd).encode()))
+                        msg = {**msg, "headers": _hdrs_out}
+                    await send(msg)
+
+                try:
+                    await _inner_route_app(scope, receive, _ak_send)
+                except Exception:
+                    if not _resp_started:
+                        await asyncio.to_thread(_ak.refund_usage, _usage_id, 500)
+                    raise
+                finally:
+                    _current_payment_method.reset(_pm_tok)
+                return
+
+            # No API key header -> standard x402 PaymentMiddlewareASGI flow.
             if _x402_route_app:
                 await _x402_route_app(scope, receive, send)
             else:
