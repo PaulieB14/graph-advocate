@@ -6,7 +6,8 @@ import sqlite3
 import threading
 from datetime import datetime
 
-client = anthropic.Anthropic()
+from llm_provider import LLMClient as _LLMClient  # Anthropic + optional xAI Grok fallback
+client = _LLMClient(anthropic.Anthropic())
 
 # ── SQLite connection pool with WAL mode ─────────────────────────────────────
 _db_local = threading.local()
