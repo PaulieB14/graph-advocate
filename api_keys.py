@@ -552,6 +552,8 @@ async def create_stripe_checkout_session(
             f"Prepaid API key credits for graphadvocate.com ({pack * 100} $0.01 calls)."
         ),
         "line_items[0][quantity]": "1",
+        # Use standard Stripe processing (not Stripe Managed Payments / merchant-of-record).
+        "managed_payments[enabled]": "false",
         "metadata[pack_usd]": str(pack),
         "metadata[microusd]": str(microusd),
     }

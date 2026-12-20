@@ -499,3 +499,42 @@ def test_claim_http_flow_and_landing_ui(client, monkeypatch, tmp_path):
     assert ok.headers["cache-control"] == "no-store"
     assert "Save this key now" in ok.text
 
+
+
+# ── 5. Standard Stripe processing (Managed Payments disabled) ────────────────
+
+def test_checkout_payload_disables_managed_payments(monkeypatch):
+    import asyncio
+    import httpx
+
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_unit_only")
+    captured = {}
+
+    class _Resp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"url": "https://checkout.stripe.com/c/pay/cs_test_unit", "id": "cs_test_unit"}
+
+    class _FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, data=None, headers=None):
+            captured["url"] = url
+            captured["data"] = dict(data or {})
+            return _Resp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+    out = asyncio.run(api_keys.create_stripe_checkout_session(5, label="unit"))
+    assert captured["url"] == "https://api.stripe.com/v1/checkout/sessions"
+    assert captured["data"]["managed_payments[enabled]"] == "false"
+    assert captured["data"]["line_items[0][price_data][unit_amount]"] == "500"
+    assert out["session_id"] == "cs_test_unit"
