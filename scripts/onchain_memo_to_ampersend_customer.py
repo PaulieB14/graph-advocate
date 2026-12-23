@@ -13,8 +13,12 @@ with confidence.
 """
 from __future__ import annotations
 import json, os, sys
+from pathlib import Path
 from eth_account import Account
 from web3 import Web3
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import base_rpc
 
 TARGET = "0x9cc42f3d9245b867acccd630b43f906c1665b176"
 MEMO = (
@@ -24,7 +28,7 @@ MEMO = (
     "(is_in_index=false, indexed_through_block=47668057, no recent payments either "
     "direction). Endpoint now returns in ~3s; safe to retry."
 )
-RPC = os.environ.get("BASE_RPC_URL", "https://mainnet.base.org")
+RPC = base_rpc.primary_url()
 
 
 def main() -> int:

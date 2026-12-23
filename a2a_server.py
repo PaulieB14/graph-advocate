@@ -5839,7 +5839,6 @@ async def backfill_paid_by_wallet_endpoint(request: Request):
 
     try:
         import sqlite3 as _sq
-        import httpx as _httpx_oc
         from datetime import datetime as _dt, timezone as _tz, timedelta as _td
 
         # ── 1. Pull candidate rows ────────────────────────────────────────
@@ -5879,152 +5878,139 @@ async def backfill_paid_by_wallet_endpoint(request: Request):
         TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
         TOPIC_TO = "0x000000000000000000000000" + INBOUND[2:]
 
-        async with _httpx_oc.AsyncClient(
-            base_url="https://mainnet.base.org",
-            headers={"User-Agent": "graph-advocate-backfill/1.0"},
-            timeout=20.0,
-        ) as oc:
-            head_resp = await oc.post("/", json={
-                "jsonrpc": "2.0", "method": "eth_blockNumber",
-                "params": [], "id": 1
-            })
-            head = int(head_resp.json()["result"], 16)
+        import base_rpc as _base_rpc
 
-            # Walk back in 9999-block chunks (Base public RPC limit is 10000)
-            CHUNK = 9999
-            transfers = []  # list of {block, ts, sender, amount_atomic, tx}
+        head = int(await _base_rpc.acall("eth_blockNumber", [], timeout=20), 16)
 
-            # COVERAGE, not just a chunk count. The old default of 200_000
-            # blocks was chosen as if blocks were slow; Base mines every ~2s, so
-            # it reached back 4.6 DAYS while the candidate rows span months. On
-            # 2026-08-18 the scan window started ~10k blocks AFTER the most
-            # recent payment, saw 0 transfers, and reported all 284 unmatched
-            # rows as "no_amount_match" — a coverage failure dressed up as a
-            # matching failure, which is the worst kind of clean-looking report.
-            #
-            # Default now derives from the OLDEST row we're trying to attribute
-            # instead of a magic constant. An explicit ?max_blocks_back= still
-            # wins, and MAX_CHUNKS bounds the RPC bill either way.
-            BASE_BLOCK_SECS = 2.0
-            MAX_CHUNKS = 400  # ~4M blocks ≈ 92 days of Base, ~400 eth_getLogs
-            if max_blocks_back_explicit:
-                blocks_back = max_blocks_back
-            elif candidates:
-                _oldest = min(c["ts_epoch"] for c in candidates)
-                _span_s = max(0, int(_dt.now(_tz.utc).timestamp()) - _oldest)
-                # +2h of slack absorbs block-time drift over long spans.
-                blocks_back = int((_span_s + 7200) / BASE_BLOCK_SECS)
-            else:
-                blocks_back = 200000
-            chunks = min(MAX_CHUNKS, max(1, blocks_back // CHUNK))
-            scan_from_block = max(0, head - chunks * CHUNK)
-            # The wall-clock floor of what we actually looked at. Any candidate
-            # older than this was NEVER SCANNED, and must not be reported as if
-            # its Transfer was missing from the chain.
-            scan_floor_epoch = int(_dt.now(_tz.utc).timestamp()) - int(chunks * CHUNK * BASE_BLOCK_SECS)
-            for i in range(chunks):
-                to_b = head - i * CHUNK
-                fr_b = max(0, to_b - CHUNK + 1)
-                logs_resp = await oc.post("/", json={
-                    "jsonrpc": "2.0", "method": "eth_getLogs",
-                    "params": [{
-                        "address": USDC,
-                        "topics": [TRANSFER_TOPIC, None, TOPIC_TO],
-                        "fromBlock": hex(fr_b),
-                        "toBlock": hex(to_b),
-                    }],
-                    "id": 1,
+        # Walk back in 9999-block chunks (Base public RPC limit is 10000)
+        CHUNK = 9999
+        transfers = []  # list of {block, ts, sender, amount_atomic, tx}
+
+        # COVERAGE, not just a chunk count. The old default of 200_000
+        # blocks was chosen as if blocks were slow; Base mines every ~2s, so
+        # it reached back 4.6 DAYS while the candidate rows span months. On
+        # 2026-08-18 the scan window started ~10k blocks AFTER the most
+        # recent payment, saw 0 transfers, and reported all 284 unmatched
+        # rows as "no_amount_match" — a coverage failure dressed up as a
+        # matching failure, which is the worst kind of clean-looking report.
+        #
+        # Default now derives from the OLDEST row we're trying to attribute
+        # instead of a magic constant. An explicit ?max_blocks_back= still
+        # wins, and MAX_CHUNKS bounds the RPC bill either way.
+        BASE_BLOCK_SECS = 2.0
+        MAX_CHUNKS = 400  # ~4M blocks ≈ 92 days of Base, ~400 eth_getLogs
+        if max_blocks_back_explicit:
+            blocks_back = max_blocks_back
+        elif candidates:
+            _oldest = min(c["ts_epoch"] for c in candidates)
+            _span_s = max(0, int(_dt.now(_tz.utc).timestamp()) - _oldest)
+            # +2h of slack absorbs block-time drift over long spans.
+            blocks_back = int((_span_s + 7200) / BASE_BLOCK_SECS)
+        else:
+            blocks_back = 200000
+        chunks = min(MAX_CHUNKS, max(1, blocks_back // CHUNK))
+        scan_from_block = max(0, head - chunks * CHUNK)
+        # The wall-clock floor of what we actually looked at. Any candidate
+        # older than this was NEVER SCANNED, and must not be reported as if
+        # its Transfer was missing from the chain.
+        scan_floor_epoch = int(_dt.now(_tz.utc).timestamp()) - int(chunks * CHUNK * BASE_BLOCK_SECS)
+        for i in range(chunks):
+            to_b = head - i * CHUNK
+            fr_b = max(0, to_b - CHUNK + 1)
+            logs = await _base_rpc.acall("eth_getLogs", [{
+                "address": USDC,
+                "topics": [TRANSFER_TOPIC, None, TOPIC_TO],
+                "fromBlock": hex(fr_b),
+                "toBlock": hex(to_b),
+            }], timeout=20) or []
+            for lg in logs:
+                block_n = int(lg["blockNumber"], 16)
+                transfers.append({
+                    "block": block_n,
+                    "sender": "0x" + lg["topics"][1][-40:],
+                    "amount_atomic": int(lg["data"], 16),
+                    "tx": lg["transactionHash"],
                 })
-                logs = logs_resp.json().get("result") or []
-                for lg in logs:
-                    block_n = int(lg["blockNumber"], 16)
-                    transfers.append({
-                        "block": block_n,
-                        "sender": "0x" + lg["topics"][1][-40:],
-                        "amount_atomic": int(lg["data"], 16),
-                        "tx": lg["transactionHash"],
-                    })
-                if fr_b == 0:
-                    break
+            if fr_b == 0:
+                break
 
-            # Resolve block → timestamp for matched candidates only
-            # (avoid 1 RPC call per Transfer for the full history; cache per-block)
-            block_ts_cache: dict[int, int] = {}
+        # Resolve block → timestamp for matched candidates only
+        # (avoid 1 RPC call per Transfer for the full history; cache per-block)
+        block_ts_cache: dict[int, int] = {}
 
-            async def _block_ts(block_n: int) -> int:
-                if block_n in block_ts_cache:
-                    return block_ts_cache[block_n]
-                resp = await oc.post("/", json={
-                    "jsonrpc": "2.0", "method": "eth_getBlockByNumber",
-                    "params": [hex(block_n), False], "id": 1,
-                })
-                ts = int(resp.json()["result"]["timestamp"], 16)
-                block_ts_cache[block_n] = ts
-                return ts
+        async def _block_ts(block_n: int) -> int:
+            if block_n in block_ts_cache:
+                return block_ts_cache[block_n]
+            blk = await _base_rpc.acall(
+                "eth_getBlockByNumber", [hex(block_n), False], timeout=20
+            )
+            ts = int(blk["timestamp"], 16)
+            block_ts_cache[block_n] = ts
+            return ts
 
-            # Index transfers by amount for fast lookup
-            by_amount: dict[int, list] = {}
-            for t in transfers:
-                by_amount.setdefault(t["amount_atomic"], []).append(t)
+        # Index transfers by amount for fast lookup
+        by_amount: dict[int, list] = {}
+        for t in transfers:
+            by_amount.setdefault(t["amount_atomic"], []).append(t)
 
-            # ── 3. Match each candidate to a Transfer ─────────────────────
-            matches = []  # {activity_id, paid_by_wallet, evidence, status}
-            for c in candidates:
-                # Say "we didn't look" when we didn't look. Distinguishing this
-                # from no_amount_match is the difference between "this row's
-                # payment isn't on chain" and "widen the window and try again".
-                if c["ts_epoch"] < scan_floor_epoch:
-                    matches.append({
-                        "activity_id": c["id"],
-                        "status": "outside_scan_window",
-                        "expected_atomic": c["expected_atomic"],
-                        "ts": c["ts"].isoformat(),
-                        "request": c["request"],
-                    })
-                    continue
-                possible = by_amount.get(c["expected_atomic"], [])
-                if not possible:
-                    matches.append({
-                        "activity_id": c["id"],
-                        "status": "no_amount_match",
-                        "expected_atomic": c["expected_atomic"],
-                        "ts": c["ts"].isoformat(),
-                        "request": c["request"],
-                    })
-                    continue
-                # Resolve block timestamps for these possibles
-                close = []
-                for t in possible:
-                    bts = await _block_ts(t["block"])
-                    dt = abs(bts - c["ts_epoch"])
-                    if dt <= time_window_s:
-                        close.append((dt, t, bts))
-                if not close:
-                    matches.append({
-                        "activity_id": c["id"],
-                        "status": "no_time_match",
-                        "expected_atomic": c["expected_atomic"],
-                        "ts": c["ts"].isoformat(),
-                        "request": c["request"],
-                        "n_amount_candidates": len(possible),
-                    })
-                    continue
-                close.sort(key=lambda x: x[0])
-                best_dt, best_t, best_bts = close[0]
-                status = "unique_match" if len(close) == 1 else "ambiguous_took_closest"
+        # ── 3. Match each candidate to a Transfer ─────────────────────
+        matches = []  # {activity_id, paid_by_wallet, evidence, status}
+        for c in candidates:
+            # Say "we didn't look" when we didn't look. Distinguishing this
+            # from no_amount_match is the difference between "this row's
+            # payment isn't on chain" and "widen the window and try again".
+            if c["ts_epoch"] < scan_floor_epoch:
                 matches.append({
                     "activity_id": c["id"],
-                    "paid_by_wallet": best_t["sender"].lower(),
-                    "status": status,
+                    "status": "outside_scan_window",
                     "expected_atomic": c["expected_atomic"],
                     "ts": c["ts"].isoformat(),
                     "request": c["request"],
-                    "tx": best_t["tx"],
-                    "block": best_t["block"],
-                    "block_ts": best_bts,
-                    "time_delta_s": best_dt,
-                    "n_close": len(close),
                 })
+                continue
+            possible = by_amount.get(c["expected_atomic"], [])
+            if not possible:
+                matches.append({
+                    "activity_id": c["id"],
+                    "status": "no_amount_match",
+                    "expected_atomic": c["expected_atomic"],
+                    "ts": c["ts"].isoformat(),
+                    "request": c["request"],
+                })
+                continue
+            # Resolve block timestamps for these possibles
+            close = []
+            for t in possible:
+                bts = await _block_ts(t["block"])
+                dt = abs(bts - c["ts_epoch"])
+                if dt <= time_window_s:
+                    close.append((dt, t, bts))
+            if not close:
+                matches.append({
+                    "activity_id": c["id"],
+                    "status": "no_time_match",
+                    "expected_atomic": c["expected_atomic"],
+                    "ts": c["ts"].isoformat(),
+                    "request": c["request"],
+                    "n_amount_candidates": len(possible),
+                })
+                continue
+            close.sort(key=lambda x: x[0])
+            best_dt, best_t, best_bts = close[0]
+            status = "unique_match" if len(close) == 1 else "ambiguous_took_closest"
+            matches.append({
+                "activity_id": c["id"],
+                "paid_by_wallet": best_t["sender"].lower(),
+                "status": status,
+                "expected_atomic": c["expected_atomic"],
+                "ts": c["ts"].isoformat(),
+                "request": c["request"],
+                "tx": best_t["tx"],
+                "block": best_t["block"],
+                "block_ts": best_bts,
+                "time_delta_s": best_dt,
+                "n_close": len(close),
+            })
 
         # ── 4. Aggregate stats ────────────────────────────────────────────
         from collections import Counter as _Cnt
@@ -6126,7 +6112,11 @@ async def backfill_paid_by_wallet_endpoint(request: Request):
 # at most. 10 min refresh is plenty.
 _ONCHAIN_CACHE: dict = {"data": None, "ts": 0.0}
 _ONCHAIN_CACHE_TTL_SEC = 600
-_BASE_RPC_URL = os.environ.get("BASE_RPC_URL", "https://mainnet.base.org")
+# BASE_RPC_URL remains the optional primary. base_rpc fails over to verified
+# public Base endpoints on 429/5xx/timeout so dashboard reads keep working
+# with no Railway env change. Default public order prefers providers that
+# can serve this process's eth_getLogs widths.
+import base_rpc as _base_rpc
 _ARB_RPC_URL = os.environ.get("ARB_RPC_URL", "https://arb1.arbitrum.io/rpc")
 _USDC_BASE_CONTRACT = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 _OUTBOUND_WALLET = "0x575267eED09c338FAE5716A486A7B58A5749A292"  # graphadvocate.eth
@@ -6163,10 +6153,10 @@ def _get_onchain_stats() -> dict:
     try:
         addr_hex = X402_WALLET.lower().replace("0x", "")
         call_data = "0x70a08231" + "0" * 24 + addr_hex  # balanceOf(address)
-        raw = _rpc_call(_BASE_RPC_URL, "eth_call",
-                        [{"to": _USDC_BASE_CONTRACT, "data": call_data}, "latest"])
+        raw = _base_rpc.call("eth_call",
+                             [{"to": _USDC_BASE_CONTRACT, "data": call_data}, "latest"])
         out["usdc_balance"] = int(raw, 16) / 1e6
-        eth_base = _rpc_call(_BASE_RPC_URL, "eth_getBalance", [X402_WALLET, "latest"])
+        eth_base = _base_rpc.call("eth_getBalance", [X402_WALLET, "latest"])
         out["base_gas_eth"] = int(eth_base, 16) / 1e18
         eth_arb = _rpc_call(_ARB_RPC_URL, "eth_getBalance", [_OUTBOUND_WALLET, "latest"])
         out["arb_gas_eth"] = int(eth_arb, 16) / 1e18
@@ -6367,6 +6357,10 @@ def _is_range_error(exc: Exception) -> bool:
             return exc.response.status_code == 413
     except Exception:
         pass
+    if getattr(exc, "kind", None) == "range":
+        return True
+    if getattr(exc, "kind", None) == "rate":
+        return False
     m = str(exc).lower()
     if "429" in m or "too many requests" in m or "rate limit" in m:
         return False
@@ -6383,6 +6377,8 @@ def _is_provider_rate_limited(exc: Exception) -> bool:
             return exc.response.status_code == 429
     except Exception:
         pass
+    if getattr(exc, "kind", None) == "rate":
+        return True
     m = str(exc).lower()
     return "429" in m or "too many requests" in m or "rate limit" in m
 
@@ -6399,7 +6395,7 @@ def _get_logs_bisect(topic_to: str, start: int, end: int, depth: int = 0,
     the same cascade of refusals every time.
     """
     try:
-        logs = _rpc_call(_BASE_RPC_URL, "eth_getLogs", [{
+        logs = _base_rpc.call("eth_getLogs", [{
             "address": _USDC_BASE, "topics": [_TRANSFER_TOPIC, None, topic_to],
             "fromBlock": hex(start), "toBlock": hex(end)}], timeout=20) or []
         if stats is not None:
@@ -6430,8 +6426,8 @@ def _get_onchain_payers() -> dict:
            "source": "base-usdc-transfer-logs"}
     last_block, agg = _payer_state_load()
     try:
-        head = int(_rpc_call(_BASE_RPC_URL, "eth_blockNumber", [], timeout=8), 16)
-        blk = _rpc_call(_BASE_RPC_URL, "eth_getBlockByNumber", [hex(head), False], timeout=8)
+        head = int(_base_rpc.call("eth_blockNumber", [], timeout=8), 16)
+        blk = _base_rpc.call("eth_getBlockByNumber", [hex(head), False], timeout=8)
         head_ts = int(blk["timestamp"], 16)
         start = max(last_block + 1, _X402_SCAN_FLOOR_BLOCK)
         topic_to = "0x" + "0" * 24 + X402_WALLET.lower()[2:]

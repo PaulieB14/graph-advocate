@@ -21,9 +21,13 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 
 from eth_account import Account
 from web3 import Web3
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import base_rpc
 
 TARGET = "0x5c3d61167d9dfa2e4171416d08484220f1374456"
 DELEGATE = "0x5a7fc11397e9a8ad41bf10bf13f22b0a63f96f6d"
@@ -34,7 +38,7 @@ MEMO = (
     "NOT a Gnosis Safe. HL: 22 fills exist, classification=insufficient_data, "
     "not 'never interacted' - re-query /agent/score for the corrected answer."
 )
-RPC = os.environ.get("BASE_RPC_URL", "https://mainnet.base.org")
+RPC = base_rpc.primary_url()
 
 
 def main() -> int:

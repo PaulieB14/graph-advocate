@@ -79,7 +79,8 @@ def b20_variant(addr: str) -> Optional[str]:
 def _base_rpc(*, sepolia: bool = False) -> str:
     if sepolia:
         return os.environ.get("BASE_SEPOLIA_RPC_URL", "https://sepolia.base.org")
-    return os.environ.get("BASE_RPC_URL", "https://mainnet.base.org")
+    import base_rpc
+    return base_rpc.primary_url()
 
 
 async def is_b20_initialized(addr: str, *, sepolia: bool = False) -> bool:
@@ -95,14 +96,22 @@ async def is_b20_initialized(addr: str, *, sepolia: bool = False) -> bool:
     sel = "0x" + keccak(text="isB20Initialized(address)")[:4].hex()
     data = sel + "0" * 24 + addr[2:].lower()
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            r = await client.post(_base_rpc(sepolia=sepolia), json={
-                "jsonrpc": "2.0", "method": "eth_call",
-                "params": [{"to": B20_FACTORY_ADDRESS, "data": data}, "latest"],
-                "id": 1,
-            })
-            result = r.json().get("result") or "0x"
-            return int(result, 16) == 1
+        if sepolia:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                r = await client.post(_base_rpc(sepolia=True), json={
+                    "jsonrpc": "2.0", "method": "eth_call",
+                    "params": [{"to": B20_FACTORY_ADDRESS, "data": data}, "latest"],
+                    "id": 1,
+                })
+                result = r.json().get("result") or "0x"
+                return int(result, 16) == 1
+        import base_rpc
+        result = await base_rpc.acall(
+            "eth_call",
+            [{"to": B20_FACTORY_ADDRESS, "data": data}, "latest"],
+            timeout=8.0,
+        ) or "0x"
+        return int(result, 16) == 1
     except Exception:
         return False
 
@@ -125,15 +134,23 @@ async def derive_b20_address(variant: int, deployer: str, salt: str = None, *, s
     )
     data = sel + args
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            r = await client.post(_base_rpc(sepolia=sepolia), json={
-                "jsonrpc": "2.0", "method": "eth_call",
-                "params": [{"to": B20_FACTORY_ADDRESS, "data": data}, "latest"],
-                "id": 1,
-            })
-            result = r.json().get("result") or "0x"
-            if result == "0x":
-                return None
-            return "0x" + result[-40:]
+        if sepolia:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                r = await client.post(_base_rpc(sepolia=True), json={
+                    "jsonrpc": "2.0", "method": "eth_call",
+                    "params": [{"to": B20_FACTORY_ADDRESS, "data": data}, "latest"],
+                    "id": 1,
+                })
+                result = r.json().get("result") or "0x"
+        else:
+            import base_rpc
+            result = await base_rpc.acall(
+                "eth_call",
+                [{"to": B20_FACTORY_ADDRESS, "data": data}, "latest"],
+                timeout=8.0,
+            ) or "0x"
+        if result == "0x":
+            return None
+        return "0x" + result[-40:]
     except Exception:
         return None
