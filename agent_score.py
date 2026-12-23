@@ -84,7 +84,8 @@ def compute_counterparty_ref(
 
 # ---- canonical chain config -----------------------------------------------
 
-_BASE_RPC = os.environ.get("BASE_RPC_URL", "https://mainnet.base.org")
+# BASE_RPC_URL stays the optional primary; base_rpc fails over on 429/5xx.
+import base_rpc as _base_rpc
 _BASE_USDC = "0x833589fCD6EDb6E08f4c7C32D4f71b54bdA02913"
 _TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
@@ -469,10 +470,7 @@ async def _scan_usdc_inflows(
     All counts derived from immutable Transfer events — no operator can fake.
     """
     # Get current block height
-    head_resp = await client.post(_BASE_RPC, json={
-        "jsonrpc": "2.0", "method": "eth_blockNumber", "params": [], "id": 1
-    })
-    head = int(head_resp.json()["result"], 16)
+    head = int(await _base_rpc.acall("eth_blockNumber", [], timeout=8.0, client=client), 16)
     total_blocks = days * _BLOCKS_PER_DAY
     chunks_needed = max(1, total_blocks // _CHUNK)
 
@@ -498,23 +496,16 @@ async def _scan_usdc_inflows(
 
     async def _fetch_chunk(fr_b: int, to_b: int) -> list:
         async with sem:
-            for attempt in range(3):  # tolerate the odd public-RPC 429 / transient error
-                try:
-                    r = await client.post(_BASE_RPC, json={
-                        "jsonrpc": "2.0", "method": "eth_getLogs",
-                        "params": [{
-                            "address": _BASE_USDC,
-                            "topics": [_TRANSFER_TOPIC, None, topic_to],
-                            "fromBlock": hex(fr_b), "toBlock": hex(to_b),
-                        }], "id": 1,
-                    })
-                    j = r.json()
-                    if isinstance(j, dict) and j.get("result") is not None:
-                        return j["result"]
-                except Exception:
-                    pass
-                await asyncio.sleep(0.4 * (attempt + 1))
-            return []
+            try:
+                result = await _base_rpc.acall("eth_getLogs", [{
+                    "address": _BASE_USDC,
+                    "topics": [_TRANSFER_TOPIC, None, topic_to],
+                    "fromBlock": hex(fr_b), "toBlock": hex(to_b),
+                }], timeout=12.0, client=client)
+                return result or []
+            except Exception as exc:
+                log.debug("USDC log chunk %s-%s failed: %s", fr_b, to_b, type(exc).__name__)
+                return []
 
     chunk_results = await asyncio.gather(*[_fetch_chunk(fr, to) for fr, to in ranges])
 
@@ -538,11 +529,11 @@ async def _scan_usdc_inflows(
     last_age_sec = None
     if last_block > 0:
         try:
-            r = await client.post(_BASE_RPC, json={
-                "jsonrpc": "2.0", "method": "eth_getBlockByNumber",
-                "params": [hex(last_block), False], "id": 1,
-            })
-            last_ts = int(r.json()["result"]["timestamp"], 16)
+            blk = await _base_rpc.acall(
+                "eth_getBlockByNumber", [hex(last_block), False],
+                timeout=8.0, client=client,
+            )
+            last_ts = int(blk["timestamp"], 16)
             last_age_sec = int(time.time()) - last_ts
         except Exception:
             pass

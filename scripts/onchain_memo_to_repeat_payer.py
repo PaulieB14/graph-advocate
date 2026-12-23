@@ -17,13 +17,17 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 
 from eth_account import Account
 from web3 import Web3
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import base_rpc
+
 TARGET = "0xac5a07c44a4f971667b3df4b6551fb6991b2142d"
 MEMO = "graphadvocate.com/route is live again — paid /route fixed 2026-05-04"
-RPC = os.environ.get("BASE_RPC_URL", "https://mainnet.base.org")
+RPC = base_rpc.primary_url()
 
 
 def main() -> int:

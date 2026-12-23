@@ -38,6 +38,8 @@ jobs:
           python test_grounded_caller_json.py
           python test_pinax_paging.py
           python test_lido_lend.py
+          python test_base_rpc.py
+          python test_rate_limit_shadow.py
 
       - name: Smoke-import server modules
         run: |
