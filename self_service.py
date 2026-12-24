@@ -33,22 +33,89 @@ _DATA_PATH_RE = re.compile(
 
 _GA_NAME_RE = re.compile(r"\b(?:graph[\s-]?advocate|graphadvocate)\b", re.I)
 
-# Explicit questions about this service. Polite "you/your" alone is not enough.
+# Phrases that may continue a self-service question. Anything else after the
+# matched phrase (especially "for/on <chain or product>") stays on the data path.
+_SELF_CONTINUE_RE = re.compile(
+    r"^(?:$|[?.!,;:]|"
+    r"(?:and|or)\b|"
+    r"(?:via|with)\s+(?:x402|a\s+)?(?:prepaid|api|payment)|"
+    r".*\b(?:x402|graph[\s-]?advocate|graphadvocate|prepaid|integrat\w*|api[\s-]?keys?)\b)",
+    re.I,
+)
+
 _SELF_ASK_RE = re.compile(
-    r"\bwhat (?:data )?services do you offer\b"
-    r"|\bwhat do you (?:offer|charge)\b"
+    r"\bwhat (?:data )?services do you (?:offer|provide)\b"
+    r"|\bwhat do you (?:offer|provide|charge)\b"
     r"|\bhow much do you charge\b"
     r"|\blist your (?:paid )?(?:endpoints|services)\b"
     r"|\byour paid endpoints\b"
     r"|\byour (?:paid )?services\b"
+    r"|\bdo you support prepaid(?:\s+api)?(?:\s+keys?)?\b"
+    r"|\bhow do prepaid(?:\s+api)? keys? work\b"
+    r"|\bcan i pay with (?:an? )?(?:prepaid )?api key\b"
     r"|\bhow do i (?:pay|integrate)(?:\s+for)?\s+(?:graph[\s-]?advocate|graphadvocate)\b"
     r"|\bhow do i integrate via x402\b"
     r"|\bintegrate via x402\b"
     r"|\bhow do i pay for graph[\s-]?advocate with x402\b"
-    r"|\bgraph[\s-]?advocate.{0,40}\b(?:charg(?:e|es|ing)|pric(?:e|es|ing)|endpoints?|integrat\w*|x402)\b"
-    r"|\b(?:charg(?:e|es|ing)|pric(?:e|es|ing)|endpoints?|integrat\w*).{0,40}\bgraph[\s-]?advocate\b",
+    r"|\bgraph[\s-]?advocate.{0,40}\b(?:charg(?:e|es|ing)|pric(?:e|es|ing)|endpoints?|integrat\w*|x402|prepaid)\b"
+    r"|\b(?:charg(?:e|es|ing)|pric(?:e|es|ing)|endpoints?|integrat\w*|prepaid).{0,40}\bgraph[\s-]?advocate\b",
     re.I,
 )
+
+# Cost, payment or call wording that is about the path itself.
+_PATH_WRAP = r"[`'\"(]?"
+_PATH_ABOUT_RE = (
+    r"(?:how much (?:does|do|is|are)\s+" + _PATH_WRAP + r"{path}" + _PATH_WRAP + r"(?:\s+cost)?)"
+    r"|(?:(?:what(?:'s| is) )?(?:the )?(?:price|cost|pricing) of\s+" + _PATH_WRAP + r"{path}" + _PATH_WRAP + r")"
+    r"|(?:" + _PATH_WRAP + r"{path}" + _PATH_WRAP + r"\s+cost)"
+    r"|(?:how (?:do|can|to) (?:i|we) (?:pay for|call|use|post(?:\s+to)?)\s+" + _PATH_WRAP + r"{path}" + _PATH_WRAP + r")"
+    r"|(?:(?:pay|paying|charge|charges) for\s+" + _PATH_WRAP + r"{path}" + _PATH_WRAP + r")"
+    r"|(?:what does\s+" + _PATH_WRAP + r"{path}" + _PATH_WRAP + r"\s+cost)"
+)
+
+
+def _catalog_paths() -> list[str]:
+    """Paid paths from `_PAID_CATALOG`. Empty if the catalog cannot be loaded."""
+    try:
+        catalog, _ = _catalog_and_route_price()
+    except Exception:
+        return []
+    paths = [str(e.get("path")) for e in catalog.values() if e.get("path")]
+    return sorted(paths, key=len, reverse=True)
+
+
+def _standalone_path_re(path: str) -> re.Pattern:
+    """Catalog path as its own token, or as the path of a graphadvocate.com URL."""
+    escaped = re.escape(path)
+    return re.compile(
+        r"(?:(?<=^)|(?<=[\s'\"`(])|(?<=graphadvocate\.com))"
+        + escaped
+        + r"(?=$|[\s)\]\},.\?!:;'\"`])",
+        re.I,
+    )
+
+
+def _asks_about_own_paid_path(text: str) -> bool:
+    """True when the caller asks the cost, payment, or call shape of a catalog path."""
+    for path in _catalog_paths():
+        if not _standalone_path_re(path).search(text):
+            continue
+        about = re.compile(_PATH_ABOUT_RE.format(path=re.escape(path)), re.I)
+        if about.search(text):
+            return True
+    return False
+
+
+def _self_ask_match(text: str) -> bool:
+    m = _SELF_ASK_RE.search(text)
+    if not m:
+        return False
+    rest = text[m.end():].strip()
+    if not rest or rest[0] in "?.!,;:":
+        return True
+    if re.match(r"(?:for|on|about|regarding)\b", rest, re.I):
+        return False
+    return bool(_SELF_CONTINUE_RE.search(rest))
 
 
 def is_self_service_question(text: str | None) -> bool:
@@ -60,12 +127,17 @@ def is_self_service_question(text: str | None) -> bool:
     if not text or not str(text).strip():
         return False
     raw = str(text).strip()
+    # Own paid paths must be recognised before the data-path veto: catalog
+    # paths such as /lido-lend contain words the veto otherwise treats as
+    # protocol data, and "price of /ask" contains "price of".
+    if _asks_about_own_paid_path(raw):
+        return True
     if _DATA_PATH_RE.search(raw):
         return False
-    if _SELF_ASK_RE.search(raw):
+    if _self_ask_match(raw):
         return True
     if _GA_NAME_RE.search(raw) and re.search(
-            r"\b(?:offer|services?|endpoints?|charg(?:e|es)|pric(?:e|es|ing)|"
+            r"\b(?:offer|provide|services?|endpoints?|charg(?:e|es)|pric(?:e|es|ing)|"
             r"integrat\w*|how do i pay|x402|prepaid|api[\s-]?key)\b", raw, re.I):
         return True
     return False
