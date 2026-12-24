@@ -549,6 +549,12 @@ _X402_PAYER_RE = re.compile(r"\b(payers?|buyers?|spenders?)\b")
 
 
 def _x402(low: str, n: int = TOP_N) -> dict | None:
+    try:
+        import self_service as _ss
+        if _ss.is_self_service_question(low):
+            return None  # GA's own services/pricing/integration, not a recipient ranking
+    except Exception:
+        pass
     if _ADDRESS_RE.search(low):
         return None  # address-specific: paid /onchain-x402/address answer
     if _X402_PAYER_RE.search(low) and not _X402_RECIPIENT_RE.search(low):

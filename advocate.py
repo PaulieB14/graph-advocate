@@ -641,7 +641,123 @@ def _extract_json_inner(raw: str):
                     except json.JSONDecodeError:
                         break  # malformed — fall through
 
+    # 5. Truncated JSON (max_tokens cut the object mid-field). Recover only
+    # fields that finished before the cut. A half-written query_ready,
+    # curl_example or subgraph ID is dropped rather than served as complete.
+    repaired, truncated = _close_truncated_json(stripped)
+    if repaired and truncated:
+        try:
+            obj = json.loads(repaired)
+            if isinstance(obj, dict) and (obj.get("recommendation") or obj.get("reason")):
+                obj = _drop_incomplete_truncated_fields(obj, stripped)
+                if obj.get("recommendation") or obj.get("reason"):
+                    obj["_truncated_repair"] = True
+                    return obj
+        except json.JSONDecodeError:
+            pass
+
     return {"raw": raw, "parse_error": True}
+
+
+def _close_truncated_json(raw: str) -> tuple[str | None, bool]:
+    """Best-effort close of a JSON object cut off by max_tokens.
+
+    Returns (repaired_or_None, was_truncated).
+    """
+    start = (raw or "").find("{")
+    if start < 0:
+        return None, False
+    s = raw[start:]
+    stack: list[str] = []
+    in_str = False
+    esc = False
+    out: list[str] = []
+    for ch in s:
+        out.append(ch)
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            stack.append("}")
+        elif ch == "[":
+            stack.append("]")
+        elif ch in "}]":
+            if stack and stack[-1] == ch:
+                stack.pop()
+    truncated = bool(in_str or stack)
+    if in_str:
+        if esc:
+            out.append("\\")
+        out.append('"')
+    text = "".join(out).rstrip()
+    if text.endswith(","):
+        text = text[:-1].rstrip()
+    # Drop a dangling key or colon left by the cut (`"reason":` / `"reas`).
+    text = re.sub(r',\s*"(?:\\.|[^"\\])*"\s*:\s*$', "", text)
+    text = re.sub(r',\s*"(?:\\.|[^"\\])*$', "", text)
+    text = re.sub(r":\s*$", ": null", text)
+    while stack:
+        text += stack.pop()
+    return text, truncated
+
+
+_SUBGRAPH_ID_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{40,50}$")
+
+
+def _drop_incomplete_truncated_fields(obj: dict, raw: str) -> dict:
+    """Remove query_ready / curl_example / subgraph IDs that the cut left unfinished."""
+    raw = raw or ""
+    qr = obj.get("query_ready")
+    drop_qr = False
+    if isinstance(qr, dict):
+        args = qr.get("args") if isinstance(qr.get("args"), dict) else qr
+        sid = str((args or {}).get("subgraph_id") or qr.get("subgraph_id") or "")
+        query = str((args or {}).get("query") or (args or {}).get("gql") or "")
+        if sid and not _SUBGRAPH_ID_RE.match(sid):
+            drop_qr = True
+        if query and query.count("{") != query.count("}"):
+            drop_qr = True
+        # Cut landed inside query_ready: the raw text never closed that object.
+        idx = raw.find('"query_ready"')
+        if idx != -1 and raw[idx:].count("{") > raw[idx:].count("}"):
+            drop_qr = True
+        if idx != -1 and raw.rstrip().endswith(query) and query:
+            drop_qr = True
+    if drop_qr:
+        obj.pop("query_ready", None)
+    curl = obj.get("curl_example")
+    if isinstance(curl, str):
+        idx = raw.find('"curl_example"')
+        if idx != -1:
+            # Value starts after the key's closing quote and the colon.
+            rest = raw[idx + len('"curl_example"'):]
+            q1 = rest.find('"')
+            if q1 == -1:
+                obj.pop("curl_example", None)
+            else:
+                i = q1 + 1
+                closed = False
+                esc = False
+                while i < len(rest):
+                    ch = rest[i]
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == '"':
+                        closed = True
+                        break
+                    i += 1
+                if not closed:
+                    obj.pop("curl_example", None)
+    return obj
 
 
 # ── Per-service working curl / npx examples injected when query_ready is null ─
@@ -3174,6 +3290,21 @@ def ask_graph_advocate(
         if grounded is not None:
             return grounded
 
+    # Questions about Graph Advocate itself (services, prices, x402 integration)
+    # are answered from the paid catalog. The model used to spend the 2500-token
+    # budget listing services, truncate, and fall back to subgraph-registry.
+    if not _caller_json:
+        try:
+            import self_service as _ss
+            if _ss.is_self_service_question(request):
+                rec = _ss.route_answer(request)
+                log.info("ROUTED   self-service (catalog)")
+                msgs = (history or []) + [{"role": "user", "content": request},
+                                          {"role": "assistant", "content": json.dumps(rec)}]
+                return rec, msgs
+        except Exception as e:
+            log.warning(f"self-service route failed: {e}")
+
     # Lido Lend: deterministic, verified answer (its own subgraph), no model
     # call. A model with registry search alone picked Messari lending
     # subgraphs or the Aave MCP for it — neither indexes Lido Lend.
@@ -3239,16 +3370,29 @@ def ask_graph_advocate(
     raw = next((b.text for b in response.content if b.type == "text"), "")
     messages.append({"role": "assistant", "content": response.content})
     rec = _extract_json(raw)
+    stop_reason = getattr(response, "stop_reason", None)
 
     # Retry once on parse failure before falling back. Most parse errors are
     # transient — truncation, a stray prose wrapper, a hallucinated trailing
     # comment. A single retry with a JSON-only nudge resolves the majority.
+    # When the first reply hit max_tokens, ask for a compact object so the
+    # retry fits the same budget instead of truncating again.
     if rec.get("parse_error"):
         log.warning(f"JSON parse failed on first try, retrying | raw[:120]={raw[:120]!r}")
-        messages.append({
-            "role": "user",
-            "content": "Your previous response could not be parsed as JSON. Reply with ONLY a single valid JSON object matching the schema — no prose, no code fences, no explanation.",
-        })
+        if stop_reason == "max_tokens":
+            nudge = (
+                "Your previous response was cut off at the output token limit and "
+                "could not be parsed as JSON. Reply with ONLY a compact JSON object: "
+                "recommendation, reason (at most 400 characters), confidence, "
+                "query_ready, curl_example, alternatives. No prose, no code fences."
+            )
+        else:
+            nudge = (
+                "Your previous response could not be parsed as JSON. Reply with ONLY "
+                "a single valid JSON object matching the schema — no prose, no code "
+                "fences, no explanation."
+            )
+        messages.append({"role": "user", "content": nudge})
         try:
             # JSON repair never needs Opus.
             response = _call_claude(messages, "haiku" if tier == "haiku" else "sonnet")

@@ -362,6 +362,14 @@ def build(text: str | None, caller_key: str | None, pay_url: str = "https://grap
         return None
     if not _allow(caller_key or "anon"):
         return None
+    try:
+        import self_service as _ss
+        if _ss.is_self_service_question(text):
+            out = _ss.preview_teaser(text or "", price=price)
+            log.info("free_preview_served topic=self-service path=/route live=False")
+            return out
+    except Exception as exc:
+        log.warning("self-service preview failed: %s", type(exc).__name__)
     low = (text or "").lower()
     topic, src, ep, full, example = _match_topic(low)
     out: dict[str, Any] = {

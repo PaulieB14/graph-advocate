@@ -66,6 +66,13 @@ def cached(key: str) -> dict | None:
 def _store(key: str, rec: dict) -> None:
     if not isinstance(rec, dict) or rec.get("parse_error"):
         return
+    # A keyword fallback is not the model answer the caller paid for. Caching it
+    # made a retry replay subgraph-registry + an unrelated Uniswap example.
+    if rec.get("_fallback"):
+        return
+    # A repaired truncation may have dropped query_ready; do not replay it as complete.
+    if rec.get("_truncated_repair"):
+        return
     now = time.time()
     _prune(now)
     _cache[key] = (now + CACHE_TTL_S, copy.deepcopy(rec))
