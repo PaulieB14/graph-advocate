@@ -40,6 +40,7 @@ jobs:
           python test_lido_lend.py
           python test_base_rpc.py
           python test_rate_limit_shadow.py
+          python test_paid_answer_quality.py
 
       - name: Smoke-import server modules
         run: |

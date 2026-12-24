@@ -1,0 +1,350 @@
+"""Paid-answer quality: self-service /route, truncation/fallback cache,
+/ask warehouse coverage, and /onchain-x402/address missing-settlement note.
+
+Offline. Gateway, model, and x402-watch are mocked. No paid calls.
+"""
+from __future__ import annotations
+
+import json
+import os
+import unittest
+from datetime import date
+from unittest import mock
+
+os.environ.setdefault("ANTHROPIC_API_KEY", "test")
+os.environ.setdefault("RECOMMENDATIONS_DB", "/tmp/test_advocate.db")
+
+BUYER_ROUTE = "What data services do you offer and how do I integrate via x402?"
+BUYER_ASK = "How many settlement rows are in the warehouse and what is the date range?"
+X402_RECIPIENTS = {
+    "_meta": {"block": {"number": 1, "timestamp": 4102444800}},
+    "x402AddressSummaries": [
+        {"address": "0xaaa", "role": "RECIPIENT", "totalPayments": "99",
+         "totalVolumeDecimal": "1.23", "lastPaymentTimestamp": "1780500000"},
+    ],
+}
+
+
+class TestSelfServiceDetection(unittest.TestCase):
+    def test_buyer_question_is_self_service(self):
+        import self_service as ss
+        self.assertTrue(ss.is_self_service_question(BUYER_ROUTE))
+        self.assertTrue(ss.is_self_service_question("How do I integrate via x402?"))
+        self.assertTrue(ss.is_self_service_question("What does Graph Advocate charge for /route?"))
+
+    def test_data_questions_are_not_self_service(self):
+        import self_service as ss
+        for q in (
+            "top x402 services by payments on Base",
+            "top x402 recipients",
+            "top x402 recipients on Base",
+            "How much x402 volume today?",
+            "top Uniswap V3 pools on Ethereum by volume",
+            "Best subgraph for Uniswap V3 on Arbitrum?",
+        ):
+            self.assertFalse(ss.is_self_service_question(q), q)
+
+    def test_answer_lists_catalog_prices_and_prepaid(self):
+        import a2a_server as srv
+        import self_service as ss
+        rec = ss.route_answer(BUYER_ROUTE)
+        self.assertEqual(rec["recommendation"], "introduction")
+        self.assertTrue(rec["_self_service"])
+        paths = {e["path"] for e in rec["paid_endpoints"]}
+        self.assertIn("/route", paths)
+        self.assertIn("/ask", paths)
+        self.assertIn("/onchain-x402/address", paths)
+        by_path = {e["path"]: e for e in rec["paid_endpoints"]}
+        self.assertEqual(by_path["/ask"]["price"], srv._PAID_CATALOG["ask"]["price"])
+        self.assertEqual(by_path["/route"]["price"], f"${srv.X402_PRICE_CENTS / 100:.2f}")
+        self.assertIn("PAYMENT-SIGNATURE", rec["reason"])
+        self.assertIn("ga_live_", rec["reason"])
+        self.assertIn("/billing/checkout", rec["reason"])
+        self.assertNotIn("Keyword-based fallback", rec["reason"])
+        self.assertNotIn("uniswap-v3", rec["reason"].lower())
+        # Never invent a path that is not in the catalog.
+        catalog_paths = {e.get("path") for e in srv._PAID_CATALOG.values()}
+        self.assertTrue(paths <= catalog_paths)
+
+
+class TestLivePreviewDoesNotHijackSelfService(unittest.TestCase):
+    def setUp(self):
+        import live_preview as lp
+        with lp._cache_lock:
+            lp._cache.clear()
+
+    def test_buyer_question_does_not_fetch_recipient_rows(self):
+        import live_preview as lp
+        with mock.patch.object(lp, "_fetch", return_value=X402_RECIPIENTS) as f:
+            self.assertIsNone(lp.build_paid(BUYER_ROUTE))
+            self.assertIsNone(lp._x402(BUYER_ROUTE.lower()))
+        self.assertEqual(f.call_count, 0)
+
+    def test_ranking_questions_still_use_recipient_query(self):
+        import live_preview as lp
+        spec = lp._x402("top x402 recipients")
+        self.assertIsNotNone(spec)
+        self.assertIn("x402AddressSummaries", spec["query"])
+        spec2 = lp._x402("top x402 services by payments on base")
+        self.assertIsNotNone(spec2)
+        self.assertIn("role: RECIPIENT", spec2["query"])
+
+    def test_free_preview_for_buyer_question_is_not_a_ranking(self):
+        import free_preview as fp
+        import live_preview as lp
+        os.environ.pop("GA_FREE_PREVIEW", None)
+        os.environ.pop("GA_LIVE_PREVIEW", None)
+        with fp._lock:
+            fp._hits.clear()
+        with mock.patch.object(lp, "_fetch", return_value=X402_RECIPIENTS) as f:
+            prev = fp.build(BUYER_ROUTE, "ss-preview")
+        self.assertIsNotNone(prev)
+        self.assertNotIn("live_preview", prev)
+        self.assertEqual(f.call_count, 0)
+        blob = json.dumps(prev).lower()
+        self.assertIn("paid_endpoints", prev)
+        self.assertIn("/ask", blob)
+        self.assertNotIn("top x402 recipients", blob)
+        self.assertIn("not an x402 recipient ranking", prev["teaser"].lower())
+
+
+class TestPaidRouteSelfService(unittest.TestCase):
+    def setUp(self):
+        import route_fast
+        import live_preview as lp
+        route_fast._cache.clear()
+        route_fast._inflight.clear()
+        with lp._cache_lock:
+            lp._cache.clear()
+
+    def _client(self):
+        import x402.http.middleware.fastapi as mw
+        import a2a_server
+        from starlette.testclient import TestClient
+        with mock.patch.object(mw, "PaymentMiddlewareASGI", lambda app, **kw: app):
+            app = a2a_server.build_app()
+        return a2a_server, TestClient(app)
+
+    def test_paid_route_answers_buyer_question_from_catalog(self):
+        import live_preview as lp
+        a2a, c = self._client()
+        with mock.patch.object(lp, "_fetch", return_value=X402_RECIPIENTS) as f:
+            r = c.post("/route", json={"request": BUYER_ROUTE})
+        if r.status_code == 404:
+            self.skipTest("x402 route not mounted without CDP credentials")
+        self.assertEqual(r.status_code, 200, r.text[:400])
+        d = r.json()
+        self.assertEqual(d["recommendation"], "introduction")
+        self.assertTrue(d.get("_self_service"))
+        self.assertNotIn("fast_path", d)
+        self.assertNotIn("result", d)
+        self.assertIn("/ask", d["reason"])
+        self.assertIn("$0.05", d["reason"])
+        self.assertIn("x402", d["reason"].lower())
+        self.assertIn("ga_live_", d["reason"])
+        self.assertNotEqual(d.get("recommendation"), "subgraph-registry")
+        self.assertFalse(d.get("_fallback"))
+        self.assertEqual(f.call_count, 0)
+
+    def test_paid_route_ranking_question_still_gets_rows(self):
+        import live_preview as lp
+        a2a, c = self._client()
+        rec = {"recommendation": "x402-analytics", "reason": "rank", "confidence": "high"}
+        with mock.patch.object(a2a, "ask_graph_advocate", return_value=(dict(rec), None)), \
+             mock.patch.object(lp, "_fetch", return_value=X402_RECIPIENTS):
+            r = c.post("/route", json={"request": "top x402 recipients"})
+        if r.status_code == 404:
+            self.skipTest("x402 route not mounted without CDP credentials")
+        self.assertEqual(r.status_code, 200, r.text[:400])
+        d = r.json()
+        self.assertIn("result", d)
+        self.assertEqual(d["result"]["rows"][0]["recipient"], "0xaaa")
+
+
+class TestTruncationAndFallbackCache(unittest.TestCase):
+    def test_truncated_json_with_recommendation_is_repaired(self):
+        from advocate import _extract_json
+        raw = '{"recommendation":"x402-analytics","reason":"top recipients","confidence":"high","query_ready":{"tool":"execute_query_by_subgraph_id","args":{"subgraph_id":"Cb56","query":"{ x402AddressSummaries'
+        rec = _extract_json(raw)
+        self.assertNotIn("parse_error", rec)
+        self.assertEqual(rec["recommendation"], "x402-analytics")
+        self.assertTrue(rec.get("_truncated_repair"))
+
+    def test_max_tokens_retry_asks_for_compact_json(self):
+        import advocate
+
+        class _Block:
+            type = "text"
+            def __init__(self, text):
+                self.text = text
+
+        class _Resp:
+            def __init__(self, text, stop):
+                self.content = [_Block(text)]
+                self.usage = None
+                self.stop_reason = stop
+
+        calls = []
+
+        def fake_create(**kw):
+            calls.append(kw)
+            if len(calls) == 1:
+                return _Resp("not json at all, truncated mid thought", "max_tokens")
+            return _Resp('{"recommendation":"token-api","reason":"balances","confidence":"high"}', "end_turn")
+
+        with mock.patch.object(advocate.client.messages, "create", side_effect=fake_create), \
+             mock.patch.object(advocate, "_auto_search", return_value=""), \
+             mock.patch.object(advocate, "_validate_and_fix_query", side_effect=lambda r: r), \
+             mock.patch.object(advocate, "_inject_missing_fields", side_effect=lambda r, q: r):
+            rec, _ = advocate.ask_graph_advocate("USDC holders on Ethereum", priority=True)
+        self.assertEqual(rec["recommendation"], "token-api")
+        self.assertFalse(rec.get("_fallback"))
+        self.assertEqual(len(calls), 2)
+        # Retry keeps the same Sonnet budget; it does not jump to Opus/8k.
+        self.assertEqual(calls[0]["max_tokens"], 2500)
+        self.assertEqual(calls[1]["max_tokens"], 2500)
+
+    def test_keyword_fallback_is_not_cached_for_paid_retry(self):
+        import route_fast
+        route_fast._cache.clear()
+        route_fast._inflight.clear()
+        fallback = {"recommendation": "subgraph-registry", "reason": "Keyword-based fallback routing",
+                    "confidence": "medium", "_fallback": True}
+        good = {"recommendation": "introduction", "reason": "catalog", "confidence": "high"}
+        n = {"i": 0}
+
+        def compute():
+            n["i"] += 1
+            return dict(fallback if n["i"] == 1 else good)
+
+        async def run():
+            rec1, src1 = await route_fast.get_rec("k-fallback", compute)
+            rec2, src2 = await route_fast.get_rec("k-fallback", compute)
+            return rec1, src1, rec2, src2
+
+        rec1, src1, rec2, src2 = __import__("asyncio").run(run())
+        self.assertTrue(rec1.get("_fallback"))
+        self.assertEqual(src1, "fresh")
+        self.assertEqual(src2, "fresh")  # fallback was not cached, so retry recomputed
+        self.assertEqual(rec2["recommendation"], "introduction")
+        self.assertEqual(n["i"], 2)
+        hit = route_fast.cached("k-fallback")
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit["recommendation"], "introduction")
+        self.assertFalse(hit.get("_fallback"))
+
+
+class TestAskCoverage(unittest.TestCase):
+    def setUp(self):
+        import warehouse_coverage as wc
+        wc.reset_for_tests()
+
+    def test_stale_coverage_from_buyer_answer(self):
+        import warehouse_coverage as wc
+        payload = {
+            "question": BUYER_ASK,
+            "answer": "There are 132,187,043 settlement rows, from May 9, 2025 to June 3, 2026.",
+            "sql_trace": [],
+        }
+        out = wc.attach_to_payload(payload, BUYER_ASK, now=date(2026, 12, 24))
+        cov = out["warehouse_coverage"]
+        self.assertEqual(cov["start"], "2025-05-09")
+        self.assertEqual(cov["end"], "2026-06-03")
+        self.assertTrue(cov["stale"])
+        self.assertTrue(out["data_stale"])
+        self.assertIn("Warehouse coverage: 2025-05-09 to 2026-06-03", out["answer"])
+        self.assertIn("STALE", out["answer"])
+        self.assertIn("132,187,043", out["answer"])
+
+    def test_fresh_coverage_is_not_flagged_stale(self):
+        import warehouse_coverage as wc
+        wc.reset_for_tests(start="2026-12-01", end="2026-12-23", precision="day",
+                           source="observed_from_answer")
+        payload = {"answer": "Volume rose.", "sql_trace": []}
+        out = wc.attach_to_payload(payload, "When did volume inflect?", now=date(2026, 12, 24))
+        self.assertFalse(out["warehouse_coverage"]["stale"])
+        self.assertFalse(out["data_stale"])
+        self.assertIn("Warehouse coverage: 2026-12-01 to 2026-12-23", out["answer"])
+        self.assertNotIn("STALE", out["answer"])
+
+    def test_every_success_payload_gets_coverage_fields(self):
+        import warehouse_coverage as wc
+        out = wc.attach_to_payload({"answer": "Top recipient is 0xabc."},
+                                   "top recipients last 30 days", now=date(2026, 12, 24))
+        self.assertIn("warehouse_coverage", out)
+        self.assertIn("data_stale", out)
+        self.assertTrue(out["answer"].startswith("Warehouse coverage:"))
+
+    def test_ask_descriptions_mention_coverage_before_pay(self):
+        import warehouse_coverage as wc
+        wc.reset_for_tests()
+        for text in (wc.ask_catalog_desc(date(2026, 12, 24)),
+                     wc.ask_route_description(date(2026, 12, 24)),
+                     wc.ask_skill_description(date(2026, 12, 24))):
+            self.assertIn("2025-05", text)
+            self.assertIn("2026-06", text)
+            self.assertTrue("stale" in text.lower() or "STALE" in text)
+        self.assertLessEqual(len(wc.ask_route_description(date(2026, 12, 24))), 500)
+
+    def test_paid_ask_handler_attaches_coverage(self):
+        import warehouse_coverage as wc
+        wc.reset_for_tests()
+        import x402.http.middleware.fastapi as mw
+        import a2a_server
+        from starlette.testclient import TestClient
+
+        class _Resp:
+            def raise_for_status(self): pass
+            def json(self):
+                return {
+                    "answer": "There are 132,187,043 settlement rows, from May 9, 2025 to June 3, 2026.",
+                    "trace": [{"sql": "SELECT COUNT(*) FROM settlements", "ms": 10, "rows": 1}],
+                    "model": "claude-sonnet-4-6",
+                    "total_ms": 12,
+                }
+
+        class _Client:
+            def __init__(self, *a, **k): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def post(self, *a, **k): return _Resp()
+
+        with mock.patch.object(mw, "PaymentMiddlewareASGI", lambda app, **kw: app):
+            app = a2a_server.build_app()
+        c = TestClient(app)
+        with mock.patch("httpx.AsyncClient", _Client):
+            r = c.post("/ask", json={"question": BUYER_ASK})
+        if r.status_code == 404:
+            self.skipTest("x402 /ask not mounted without CDP credentials")
+        self.assertEqual(r.status_code, 200, r.text[:400])
+        d = r.json()
+        self.assertIn("warehouse_coverage", d)
+        self.assertIn("data_stale", d)
+        self.assertIn("Warehouse coverage:", d["answer"])
+        self.assertIn("132,187,043", d["answer"])
+        # Existing fields stay.
+        self.assertIn("sql_trace", d)
+        self.assertIn("model", d)
+        self.assertEqual(d["question"], BUYER_ASK)
+
+
+class TestOnchainCoverageNote(unittest.TestCase):
+    def test_coverage_extends_lower_bound_without_naming_a_cause(self):
+        from onchain_coverage import COVERAGE
+        self.assertIn("lower bound", COVERAGE)
+        self.assertIn("Some settlements can be missing", COVERAGE)
+        self.assertIn("including payments to Graph Advocate", COVERAGE)
+        self.assertNotIn("relayer", COVERAGE.lower())
+        # Existing lower-bound sentence is extended, not replaced.
+        self.assertIn("facilitator path only", COVERAGE)
+
+    def test_handler_source_uses_extended_coverage(self):
+        import inspect
+        import a2a_server
+        src = inspect.getsource(a2a_server)
+        self.assertIn("onchain_coverage", src)
+        self.assertIn("COVERAGE", src)
+
+
+if __name__ == "__main__":
+    unittest.main()

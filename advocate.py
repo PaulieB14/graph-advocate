@@ -641,7 +641,65 @@ def _extract_json_inner(raw: str):
                     except json.JSONDecodeError:
                         break  # malformed — fall through
 
+    # 5. Truncated JSON (max_tokens cut the object mid-field). Close open
+    # strings / arrays / objects so a recommendation that already arrived is
+    # not thrown away for a keyword fallback.
+    repaired = _close_truncated_json(stripped)
+    if repaired:
+        try:
+            obj = json.loads(repaired)
+            if isinstance(obj, dict) and (obj.get("recommendation") or obj.get("reason")):
+                obj["_truncated_repair"] = True
+                return obj
+        except json.JSONDecodeError:
+            pass
+
     return {"raw": raw, "parse_error": True}
+
+
+def _close_truncated_json(raw: str) -> str | None:
+    """Best-effort close of a JSON object cut off by max_tokens. None if hopeless."""
+    start = (raw or "").find("{")
+    if start < 0:
+        return None
+    s = raw[start:]
+    stack: list[str] = []
+    in_str = False
+    esc = False
+    out: list[str] = []
+    for ch in s:
+        out.append(ch)
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            stack.append("}")
+        elif ch == "[":
+            stack.append("]")
+        elif ch in "}]":
+            if stack and stack[-1] == ch:
+                stack.pop()
+    if in_str:
+        if esc:
+            out.append("\\")
+        out.append('"')
+    text = "".join(out).rstrip()
+    if text.endswith(","):
+        text = text[:-1].rstrip()
+    # Drop a dangling key or colon left by the cut (`"reason":` / `"reas`).
+    text = re.sub(r',\s*"(?:\\.|[^"\\])*"\s*:\s*$', "", text)
+    text = re.sub(r',\s*"(?:\\.|[^"\\])*$', "", text)
+    text = re.sub(r":\s*$", ": null", text)
+    while stack:
+        text += stack.pop()
+    return text
 
 
 # ── Per-service working curl / npx examples injected when query_ready is null ─
@@ -3174,6 +3232,21 @@ def ask_graph_advocate(
         if grounded is not None:
             return grounded
 
+    # Questions about Graph Advocate itself (services, prices, x402 integration)
+    # are answered from the paid catalog. The model used to spend the 2500-token
+    # budget listing services, truncate, and fall back to subgraph-registry.
+    if not _caller_json:
+        try:
+            import self_service as _ss
+            if _ss.is_self_service_question(request):
+                rec = _ss.route_answer(request)
+                log.info("ROUTED   self-service (catalog)")
+                msgs = (history or []) + [{"role": "user", "content": request},
+                                          {"role": "assistant", "content": json.dumps(rec)}]
+                return rec, msgs
+        except Exception as e:
+            log.warning(f"self-service route failed: {e}")
+
     # Lido Lend: deterministic, verified answer (its own subgraph), no model
     # call. A model with registry search alone picked Messari lending
     # subgraphs or the Aave MCP for it — neither indexes Lido Lend.
@@ -3239,16 +3312,29 @@ def ask_graph_advocate(
     raw = next((b.text for b in response.content if b.type == "text"), "")
     messages.append({"role": "assistant", "content": response.content})
     rec = _extract_json(raw)
+    stop_reason = getattr(response, "stop_reason", None)
 
     # Retry once on parse failure before falling back. Most parse errors are
     # transient — truncation, a stray prose wrapper, a hallucinated trailing
     # comment. A single retry with a JSON-only nudge resolves the majority.
+    # When the first reply hit max_tokens, ask for a compact object so the
+    # retry fits the same budget instead of truncating again.
     if rec.get("parse_error"):
         log.warning(f"JSON parse failed on first try, retrying | raw[:120]={raw[:120]!r}")
-        messages.append({
-            "role": "user",
-            "content": "Your previous response could not be parsed as JSON. Reply with ONLY a single valid JSON object matching the schema — no prose, no code fences, no explanation.",
-        })
+        if stop_reason == "max_tokens":
+            nudge = (
+                "Your previous response was cut off at the output token limit and "
+                "could not be parsed as JSON. Reply with ONLY a compact JSON object: "
+                "recommendation, reason (at most 400 characters), confidence, "
+                "query_ready, curl_example, alternatives. No prose, no code fences."
+            )
+        else:
+            nudge = (
+                "Your previous response could not be parsed as JSON. Reply with ONLY "
+                "a single valid JSON object matching the schema — no prose, no code "
+                "fences, no explanation."
+            )
+        messages.append({"role": "user", "content": nudge})
         try:
             # JSON repair never needs Opus.
             response = _call_claude(messages, "haiku" if tier == "haiku" else "sonnet")

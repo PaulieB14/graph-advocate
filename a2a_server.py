@@ -533,7 +533,7 @@ _PAID_NOTES = {
         'predmarket/spread': 'Cross-venue Polymarket↔Limitless spread (JOIN)',
         'narrative/divergence': 'Social momentum vs on-chain flow divergence (Cambrian↔Graph JOIN)',
         'onchain-x402/address': 'On-chain x402 activity for an address (Base)',
-        'ask': 'NL Q&A over 132M+ x402 settlements on Base',
+        'ask': 'NL Q&A over 132M+ x402 settlements on Base; answers include coverage dates and a stale-data flag',
         'uniswap/pretrade': 'Uniswap pre-trade check: liquidity, deepest venue, honeypot flow',
         'uniswap/basis': 'Uniswap spot vs Hyperliquid perp basis (cross-venue JOIN)',
         'uniswap/traders': 'Uniswap per-wallet flow: accumulators vs distributors',
@@ -607,7 +607,7 @@ _PAID_CATALOG = {
         "path": "/ask",
         "log_prefix": 'ask', "price": '$0.05', "amount": '50000', "body": {'question': 'When did x402 settlement volume on Base inflect upward?'},
         "op_id": 'askSettlements',
-        "desc": 'Natural-language Q&A over the x402 Base settlements warehouse: 132M EIP-3009 settlement rows on R2 plus pre-aggregated daily_stats, answered as JSON with the SQL trace.',
+        "desc": 'Natural-language Q&A over the x402 Base settlements warehouse: 132M EIP-3009 settlement rows on R2 plus pre-aggregated daily_stats, answered as JSON with the SQL trace. Every answer includes warehouse coverage dates and a stale-data flag.',
         "a2a": True, "openapi": True, "wellknown": True,
     },
     'hyperliquid/fills': {
@@ -683,7 +683,7 @@ _PAID_CATALOG = {
         "path": "/onchain-x402/address",
         "log_prefix": 'onchain-x402-addr', "price": '$0.01', "amount": '10000', "body": {'address': '0x...'},
         "op_id": 'onchainX402Address',
-        "desc": 'On-chain x402 settlement profile for an address: lifetime totals as payer and recipient, volume, first and last seen, recent payments in both directions and facilitator metadata, read from the x402 Base subgraph on The Graph Network.',
+        "desc": 'On-chain x402 settlement profile for an address: lifetime totals as payer and recipient, volume, first and last seen, recent payments in both directions and facilitator metadata, read from the x402 Base subgraph on The Graph Network. Totals are a lower bound; some settlements can be missing, including payments to Graph Advocate.',
         "a2a": True, "openapi": True, "wellknown": True,
     },
     'polymarket/pnl': {
@@ -1781,6 +1781,8 @@ def _get_cached_response(text: str) -> dict | None:
                     resp = json.loads(resp_json)
                     if isinstance(resp, dict) and resp.get("recommendation") in _NEVER_CACHE_RECS:
                         continue        # a billing event, not an answer
+                    if isinstance(resp, dict) and resp.get("_fallback"):
+                        continue        # keyword fallback is not a reusable answer
                     resp.pop("live_preview", None)  # rows are time-sensitive; never replay a stored copy
                     resp.pop("result", None)
                     resp["_cached"] = True
@@ -1802,6 +1804,8 @@ def _cache_response(text: str, rec: dict):
     error in for an hour. Better to re-route and pay the LLM cost than serve
     bad data.
     """
+    if rec.get("_fallback"):
+        return  # keyword fallback after a parse failure — don't lock it in
     if rec.get("grounded_correction"):
         return  # routing had to swap an ID — don't cache
     if (rec.get("query_validation") or {}).get("ok") is False:
@@ -3113,13 +3117,7 @@ SKILLS = [
         id="x402_settlements_ask",
         name="x402 Base settlements Q&A (NL→SQL)",
         description=(
-            "POST /ask {question}. Natural-language Q&A over a custom 132M-row Cloudflare R2 "
-            "parquet warehouse of every x402 EIP-3009 USDC settlement on Base mainnet, "
-            "May 2025 → Jun 2026. Anthropic Sonnet + DuckDB translate plain-English to SQL "
-            "against two virtual tables: settlements (row-level) and daily_stats "
-            "(pre-aggregated, 388 days). Returns {answer, sql_trace, model, upstream_ms} — "
-            "sql_trace makes the data path inspectable so callers can verify the answer "
-            "wasn't hallucinated. $0.05 USDC per call on Base."
+            __import__("warehouse_coverage").ask_skill_description()
         ),
         tags=["x402", "settlements", "base", "natural-language-sql", "duckdb",
               "agent-economy", "parquet", "trader-intelligence", "analytics"],
@@ -10518,7 +10516,8 @@ def build_app():
                 # timeout when no rows are ready) instead of paying the full wait first.
                 # A model answer that lands in time is used exactly as before.
                 import live_preview as _lp0
-                _want_live = bool(req_data.get("execute", True))
+                import self_service as _ss_route
+                _want_live = bool(req_data.get("execute", True)) and not _ss_route.is_self_service_question(user_text)
                 rec, _src, _live = await _rf.get_rec_or_live(
                     _rkey,
                     lambda: ask_graph_advocate(
@@ -10581,7 +10580,8 @@ def build_app():
                 # If the model's own query was missing or failed and we have a verified
                 # query for the topic (Uniswap/Aave/Compound/ENS/Polymarket), serve that
                 # instead (up to 25 rows). Strictly additive: any failure keeps `rec`.
-                if req_data.get("execute", True) and not _fast_path:
+                if (req_data.get("execute", True) and not _fast_path
+                        and not rec.get("_self_service")):
                     try:
                         from subgraph_exec import build_result_block
                         import live_preview as _lp
@@ -11985,12 +11985,7 @@ def build_app():
                     # Totals are a floor, not the address's full USDC intake. Measured
                     # 2026-10-08 on GA's own payTo: subgraph 202 payments / $4.75 vs
                     # Base USDC Transfer logs 399 / $9.17.
-                    "coverage": (
-                        "x402 settlements this subgraph attributes to a facilitator path only. "
-                        "USDC that reached the address any other way is not counted, so treat "
-                        "totals as a lower bound; for a complete count read Base USDC Transfer "
-                        "logs to the address."
-                    ),
+                    "coverage": __import__("onchain_coverage").COVERAGE,
                     "generated_at": datetime.now(timezone.utc).isoformat(),
                 }
                 _log_request("x402-paid", f"onchain-x402-addr {addr_lower[:10]}",
@@ -12037,6 +12032,11 @@ def build_app():
                                    "message": "Max 1000 characters"},
                                   status_code=400)
             try:
+                try:
+                    from warehouse_coverage import refresh_in_background as _wh_refresh
+                    _wh_refresh()
+                except Exception:
+                    pass
                 upstream = {}
                 answer = ""
                 attempts = 2
@@ -12114,6 +12114,8 @@ def build_app():
                             "note": "x402-watch upstream returned no answer; served from the subgraph.",
                             "generated_at": datetime.now(timezone.utc).isoformat(),
                         }
+                        from warehouse_coverage import attach_to_payload as _attach_wh
+                        payload = _attach_wh(payload, question)
                         from polling_endpoints import normalize_paid_response as _norm_paid
                         payload = _norm_paid(
                             payload,
@@ -12145,6 +12147,8 @@ def build_app():
                     "dataset": "base-x402-settlements via x402-watch.vercel.app",
                     "generated_at": datetime.now(timezone.utc).isoformat(),
                 }
+                from warehouse_coverage import attach_to_payload as _attach_wh
+                payload = _attach_wh(payload, question)
                 from polling_endpoints import normalize_paid_response as _norm_paid
                 payload = _norm_paid(
                     payload,
@@ -12831,15 +12835,7 @@ def build_app():
                         # (X402ResourceInfo.description max_length=500); longer
                         # descriptions fail verify with an inscrutable
                         # 'x402V1PaymentPayload requires scheme' error.
-                        description=(
-                            "Natural-language Q&A over the x402 Base settlements "
-                            "warehouse. POST {question}. Backed by 132M settlement "
-                            "rows on Cloudflare R2 + pre-aggregated daily_stats "
-                            "(388 days, May 2025 - Jun 2026), queried via Anthropic "
-                            "Sonnet + DuckDB. Returns {answer, sql_trace, model, "
-                            "upstream_ms}; sql_trace lets the caller verify the data "
-                            "path is real, not hallucinated. $0.05 USDC on Base."
-                        ),
+                        description=__import__("warehouse_coverage").ask_route_description(),
                         mime_type="application/json",
                         extensions={**declare_discovery_extension(
                             input={"question": "Top 10 recipient addresses by payment count in the last 30 days"},
@@ -12874,7 +12870,9 @@ def build_app():
                             "first/last seen), recent 10 payments each direction, "
                             "facilitator metadata if applicable, plus "
                             "indexed_through_block for freshness. Decentralized, "
-                            "verifiable. Distinct from /ask. $0.01 USDC on Base."
+                            "verifiable. Distinct from /ask. Totals are a lower "
+                            "bound; some settlements can be missing, including "
+                            "payments to Graph Advocate. $0.01 USDC on Base."
                         ),
                         mime_type="application/json",
                         extensions={**declare_discovery_extension(
@@ -13392,6 +13390,13 @@ def build_app():
                                 enriched["free_preview"] = _prev
                         except Exception as _fpe:
                             log.warning(f"free preview failed: {_fpe}")
+                        if scope.get("path") == "/ask":
+                            try:
+                                from warehouse_coverage import snapshot as _wh_snap, refresh_in_background as _wh_refresh
+                                _wh_refresh()
+                                enriched["warehouse_coverage"] = _wh_snap()
+                            except Exception as _whe:
+                                log.warning(f"ask coverage preview failed: {_whe}")
                         try:
                             import pay_snippets as _ps
                             _pth = scope.get("path", "/route")
