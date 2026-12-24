@@ -15,61 +15,58 @@ from __future__ import annotations
 import re
 from typing import Any
 
-# Ranking / analytics questions about the x402 network. These must keep
-# returning recipient (or daily) rows even when they contain "services".
-_DATA_RANKING_RE = re.compile(
-    r"\b(top|rank(?:ed|ing)?|biggest|largest|highest|leaderboard)\b"
-    r"|\bby (?:payments?|volume|settlements?|usdc)\b"
+# Chain-data questions stay on the normal path even when phrased politely
+# ("Can you show me…", "Could you find…"). A false positive charges for the
+# wrong answer, so any of these signals wins over a self-service match.
+_DATA_PATH_RE = re.compile(
+    r"\b(?:top|rank(?:ed|ing)?|biggest|largest|highest|leaderboard)\b"
     r"|\b(?:recipients?|payers?|facilitators?|merchants?|payees?)\b"
-    r"|\b(?:settlement|payment)s? (?:volume|count|on base)\b"
-    r"|\bx402 services by\b",
+    r"|\b(?:daily|volume|settlements?|borrow(?:ing)? rates?|token prices?)\b"
+    r"|\b(?:uniswap|aave|compound|curve|lido|ens|polymarket|hyperliquid|"
+    r"kalshi|weth|usdc|subgraph)\b"
+    r"|\bthe graph\b"
+    r"|\b(?:show|give|tell|find|recommend|query|list)\s+me\b"
+    r"|\bendpoint for\b"
+    r"|\bprice of\b",
     re.I,
 )
 
-_SELF_REF_RE = re.compile(
-    r"\b(?:you|your|yours|graph[\s-]?advocate|graphadvocate)\b",
-    re.I,
-)
+_GA_NAME_RE = re.compile(r"\b(?:graph[\s-]?advocate|graphadvocate)\b", re.I)
 
-_SELF_INTENT_RE = re.compile(
-    r"\b(?:services?|endpoints?|offer(?:s|ed|ing)?|pricing|prices?|costs?|"
-    r"charg(?:e|es|ing)|integrat\w*|prepaid|api[\s-]?keys?|"
-    r"how (?:do|can|to) (?:i|we|you) (?:pay|call|use|integrate)|"
-    r"x402)\b",
-    re.I,
-)
-
-_INTEGRATE_RE = re.compile(
-    r"\b(?:integrat\w*|how (?:do|can|to) (?:i|we) (?:pay|call|use)|"
-    r"prepaid api|api[\s-]?key)\b",
-    re.I,
-)
-
-_PRICE_RE = re.compile(
-    r"\b(?:pric(?:e|es|ing)|costs?|how much (?:do|does|is)|what do you charge)\b",
+# Explicit questions about this service. Polite "you/your" alone is not enough.
+_SELF_ASK_RE = re.compile(
+    r"\bwhat (?:data )?services do you offer\b"
+    r"|\bwhat do you (?:offer|charge)\b"
+    r"|\bhow much do you charge\b"
+    r"|\blist your (?:paid )?(?:endpoints|services)\b"
+    r"|\byour paid endpoints\b"
+    r"|\byour (?:paid )?services\b"
+    r"|\bhow do i (?:pay|integrate)(?:\s+for)?\s+(?:graph[\s-]?advocate|graphadvocate)\b"
+    r"|\bhow do i integrate via x402\b"
+    r"|\bintegrate via x402\b"
+    r"|\bhow do i pay for graph[\s-]?advocate with x402\b"
+    r"|\bgraph[\s-]?advocate.{0,40}\b(?:charg(?:e|es|ing)|pric(?:e|es|ing)|endpoints?|integrat\w*|x402)\b"
+    r"|\b(?:charg(?:e|es|ing)|pric(?:e|es|ing)|endpoints?|integrat\w*).{0,40}\bgraph[\s-]?advocate\b",
     re.I,
 )
 
 
 def is_self_service_question(text: str | None) -> bool:
-    """True when the caller is asking about Graph Advocate itself, not chain data."""
+    """True only for clear questions about Graph Advocate itself.
+
+    When in doubt this returns False so a paid data question stays on the
+    normal routing / live-rows path.
+    """
     if not text or not str(text).strip():
         return False
-    low = str(text).strip().lower()
-    ranking = bool(_DATA_RANKING_RE.search(low))
-    self_ref = bool(_SELF_REF_RE.search(low))
-    intent = bool(_SELF_INTENT_RE.search(low))
-    integrate = bool(_INTEGRATE_RE.search(low))
-    pricing = bool(_PRICE_RE.search(low))
-
-    # "top x402 services by payments on Base" / "top x402 recipients"
-    if ranking and not self_ref:
+    raw = str(text).strip()
+    if _DATA_PATH_RE.search(raw):
         return False
-    if self_ref and intent:
+    if _SELF_ASK_RE.search(raw):
         return True
-    if integrate and ("x402" in low or "graph" in low or self_ref):
-        return True
-    if pricing and (self_ref or "/route" in low or "/ask" in low or "graph advocate" in low):
+    if _GA_NAME_RE.search(raw) and re.search(
+            r"\b(?:offer|services?|endpoints?|charg(?:e|es)|pric(?:e|es|ing)|"
+            r"integrat\w*|how do i pay|x402|prepaid|api[\s-]?key)\b", raw, re.I):
         return True
     return False
 

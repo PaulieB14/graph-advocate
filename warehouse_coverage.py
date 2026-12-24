@@ -1,13 +1,11 @@
 """Warehouse coverage dates and stale-data flag for POST /ask.
 
-Coverage is derived from:
-  1. dates observed in a successful /ask answer (when the question is about
-     warehouse size or date range),
-  2. the public x402-watch /ask page (free GET, cached; never a paid query),
-  3. the documented window already recorded in this repo (May 2025 → Jun 2026).
+Coverage is taken only from trustworthy sources:
+  1. the public x402-watch /ask page (free GET, cached; never a paid query),
+  2. the documented window already recorded in this repo (May 2025 → Jun 2026).
 
-A hard-coded end date is only the last fallback. Refreshing the warehouse is
-out of scope; this module only reports the window the answers actually cover.
+A caller's question or answer never writes this state. Refreshing the
+warehouse itself is out of scope.
 """
 from __future__ import annotations
 
@@ -34,20 +32,11 @@ _MONTHS = {
     "august": 8, "aug": 8, "september": 9, "sep": 9, "sept": 9,
     "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
 }
+_MONTH_NAMES = {
+    1: "January", 2: "February", 3: "March", 4: "April", 5: "May", 6: "June",
+    7: "July", 8: "August", 9: "September", 10: "October", 11: "November", 12: "December",
+}
 
-_ISO_RE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
-_MDY_RE = re.compile(
-    r"\b(January|February|March|April|May|June|July|August|September|"
-    r"October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|"
-    r"Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b",
-    re.I,
-)
-_MY_RE = re.compile(
-    r"\b(January|February|March|April|May|June|July|August|September|"
-    r"October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|"
-    r"Oct|Nov|Dec)\.?\s+(20\d{2})\b",
-    re.I,
-)
 _WINDOW_RE = re.compile(
     r"(May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|"
     r"Nov(?:ember)?|Dec(?:ember)?|Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|"
@@ -57,11 +46,6 @@ _WINDOW_RE = re.compile(
     r"Apr(?:il)?)\s+(20\d{2})",
     re.I,
 )
-_COVERAGE_Q_RE = re.compile(
-    r"\b(date range|coverage|how many settlement rows|warehouse|"
-    r"what is the date|rows are in)\b",
-    re.I,
-)
 
 _lock = threading.Lock()
 _state: dict[str, Any] = {
@@ -69,7 +53,6 @@ _state: dict[str, Any] = {
     "end": DOCUMENTED_END,
     "precision": "month",
     "source": "documented",
-    "row_count": None,
     "refreshed_at": 0.0,
     "refreshing": False,
 }
@@ -104,19 +87,16 @@ def _as_date(value: str, *, end: bool) -> date | None:
     return None
 
 
-def _parse_dates(text: str) -> list[str]:
-    found: list[str] = []
-    for m in _ISO_RE.finditer(text or ""):
-        found.append(m.group(1))
-    for m in _MDY_RE.finditer(text or ""):
-        month = _MONTHS.get(m.group(1).lower().rstrip("."))
-        if not month:
-            continue
-        try:
-            found.append(date(int(m.group(3)), month, int(m.group(2))).isoformat())
-        except ValueError:
-            continue
-    return found
+def _month_label(value: str) -> str:
+    try:
+        if re.fullmatch(r"20\d{2}-\d{2}", value):
+            return f"{_MONTH_NAMES[int(value[5:7])]} {value[:4]}"
+        if re.fullmatch(r"20\d{2}-\d{2}-\d{2}", value):
+            d = date.fromisoformat(value)
+            return f"{_MONTH_NAMES[d.month]} {d.year}"
+    except (ValueError, KeyError):
+        pass
+    return value
 
 
 def _parse_month_window(text: str) -> tuple[str, str] | None:
@@ -130,42 +110,11 @@ def _parse_month_window(text: str) -> tuple[str, str] | None:
     return f"{int(m.group(2)):04d}-{sm:02d}", f"{int(m.group(4)):04d}-{em:02d}"
 
 
-def observe_from_ask(question: str, answer: str, sql_trace: Any = None) -> None:
-    """Update cached coverage when this answer actually states the warehouse window."""
-    blob = answer or ""
-    if sql_trace:
-        blob += "\n" + str(sql_trace)
-    if not (_COVERAGE_Q_RE.search(question or "") or _COVERAGE_Q_RE.search(blob)):
-        return
-    days = _parse_dates(blob)
-    row_count = None
-    m = re.search(r"\b(\d{1,3}(?:,\d{3}){2,}|\d{6,})\b", answer or "")
-    if m:
-        try:
-            row_count = int(m.group(1).replace(",", ""))
-        except ValueError:
-            row_count = None
-    with _lock:
-        if len(days) >= 2:
-            start, end = min(days), max(days)
-            _state.update(start=start, end=end, precision="day", source="observed_from_answer")
-        else:
-            window = _parse_month_window(blob)
-            if window and _state.get("precision") != "day":
-                _state.update(start=window[0], end=window[1], precision="month",
-                              source="observed_from_answer")
-        if row_count:
-            _state["row_count"] = row_count
-
-
 def _apply_public_page(html: str) -> None:
     window = _parse_month_window(html or "")
     if not window:
         return
     with _lock:
-        # Exact day bounds observed from a warehouse answer win over month copy.
-        if _state.get("precision") == "day" and _state.get("source") == "observed_from_answer":
-            return
         _state.update(start=window[0], end=window[1], precision="month",
                       source="x402-watch-ask-page")
 
@@ -210,7 +159,6 @@ def snapshot(now: date | datetime | None = None) -> dict[str, Any]:
         start, end = _state["start"], _state["end"]
         precision = _state["precision"]
         source = _state["source"]
-        row_count = _state["row_count"]
     end_d = _as_date(end, end=True)
     age_days = (today - end_d).days if end_d else None
     stale = bool(age_days is not None and age_days > STALE_AFTER_DAYS)
@@ -221,11 +169,11 @@ def snapshot(now: date | datetime | None = None) -> dict[str, Any]:
         "source": source,
         "stale": stale,
         "stale_after_days": STALE_AFTER_DAYS,
-        "age_days": age_days,
         "as_of": today.isoformat(),
     }
-    if row_count:
-        out["row_count"] = row_count
+    # Exact age is only known when the source gave a calendar day.
+    if precision == "day" and age_days is not None:
+        out["age_days"] = age_days
     return out
 
 
@@ -234,13 +182,19 @@ def coverage_sentence(cov: dict[str, Any] | None = None, now: date | datetime | 
     start, end = cov["start"], cov["end"]
     text = f"Warehouse coverage: {start} to {end}."
     if cov.get("stale"):
-        age = cov.get("age_days")
-        age_bit = f"{age} days old" if isinstance(age, int) else "out of date"
-        text += (
-            f" STALE: the newest settlement in this warehouse is {age_bit} "
-            f"(as of {cov.get('as_of')}), so these figures describe that historical "
-            "window rather than current x402 activity."
-        )
+        if cov.get("precision") == "day" and isinstance(cov.get("age_days"), int):
+            age_bit = f"{cov['age_days']} days old"
+            text += (
+                f" STALE: the newest settlement in this warehouse is {age_bit} "
+                f"(as of {cov.get('as_of')}), so these figures describe that historical "
+                "window rather than current x402 activity."
+            )
+        else:
+            text += (
+                f" STALE: coverage ends in {_month_label(end)}, which is well before "
+                f"{cov.get('as_of')}, so these figures describe that historical window "
+                "rather than current x402 activity."
+            )
     else:
         text += " Coverage is current relative to this answer."
     return text
@@ -282,8 +236,7 @@ def ask_skill_description(now: date | datetime | None = None) -> str:
 
 
 def attach_to_payload(payload: dict, question: str, now: date | datetime | None = None) -> dict:
-    """Add machine-readable coverage and reader-visible wording. Existing fields stay."""
-    observe_from_ask(question, str(payload.get("answer") or ""), payload.get("sql_trace"))
+    """Add machine-readable coverage and reader-visible wording. Does not learn from this answer."""
     cov = snapshot(now)
     sentence = coverage_sentence(cov, now)
     payload["warehouse_coverage"] = cov
@@ -294,6 +247,44 @@ def attach_to_payload(payload: dict, question: str, now: date | datetime | None 
     return payload
 
 
+def attach_subgraph_fallback(payload: dict, meta: dict | None = None) -> dict:
+    """Freshness for the live subgraph fallback. Not warehouse coverage."""
+    block = ((meta or {}).get("block") or {}) if isinstance(meta, dict) else {}
+    freshness: dict[str, Any] = {
+        "source": "x402-omnigraph subgraph",
+        "warehouse": False,
+    }
+    if block.get("number") is not None:
+        freshness["indexed_block"] = block.get("number")
+    ts = block.get("timestamp")
+    indexed_at = None
+    if ts is not None:
+        try:
+            indexed_at = datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            freshness["indexed_at"] = indexed_at
+        except (TypeError, ValueError, OSError, OverflowError):
+            indexed_at = None
+    payload["subgraph_freshness"] = freshness
+    if indexed_at:
+        sentence = (
+            f"This answer is from the live x402-omnigraph subgraph, indexed through "
+            f"{indexed_at} (block {block.get('number')}). It is not the settlements warehouse."
+        )
+    else:
+        sentence = (
+            "This answer is from the live x402-omnigraph subgraph, not the settlements "
+            "warehouse. Subgraph index time was not available on this call."
+        )
+    answer = str(payload.get("answer") or "")
+    if sentence not in answer:
+        payload["answer"] = sentence + ("\n\n" + answer if answer else "")
+    note = str(payload.get("note") or "")
+    extra = " Freshness is the subgraph index, not warehouse coverage."
+    if extra.strip() not in note:
+        payload["note"] = (note + extra).strip()
+    return payload
+
+
 def reset_for_tests(**overrides: Any) -> None:
     with _lock:
         _state.update({
@@ -301,7 +292,6 @@ def reset_for_tests(**overrides: Any) -> None:
             "end": DOCUMENTED_END,
             "precision": "month",
             "source": "documented",
-            "row_count": None,
             "refreshed_at": time.time(),  # skip public fetch in tests
             "refreshing": False,
         })

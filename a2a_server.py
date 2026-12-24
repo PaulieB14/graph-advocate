@@ -1783,6 +1783,8 @@ def _get_cached_response(text: str) -> dict | None:
                         continue        # a billing event, not an answer
                     if isinstance(resp, dict) and resp.get("_fallback"):
                         continue        # keyword fallback is not a reusable answer
+                    if isinstance(resp, dict) and resp.get("_truncated_repair"):
+                        continue        # repaired truncation is not a complete answer
                     resp.pop("live_preview", None)  # rows are time-sensitive; never replay a stored copy
                     resp.pop("result", None)
                     resp["_cached"] = True
@@ -1806,6 +1808,8 @@ def _cache_response(text: str, rec: dict):
     """
     if rec.get("_fallback"):
         return  # keyword fallback after a parse failure — don't lock it in
+    if rec.get("_truncated_repair"):
+        return  # repaired truncation is not a complete answer
     if rec.get("grounded_correction"):
         return  # routing had to swap an ID — don't cache
     if (rec.get("query_validation") or {}).get("ok") is False:
@@ -12076,21 +12080,25 @@ def build_app():
                     _n = min(int(_mn.group(1)), 50) if _mn else 10
                     _gql = _title = None
                     if "facilitator" in _ql:
-                        _gql = (f'{{ facilitators(first:{_n}, orderBy:totalSettlements, '
+                        _gql = (f'{{ _meta {{ block {{ number timestamp }} }} '
+                                f'facilitators(first:{_n}, orderBy:totalSettlements, '
                                 f'orderDirection:desc){{ address name totalSettlements isActive }} }}')
                         _title = f"Top {_n} x402 facilitators by settlements"
                     elif any(w in _ql for w in ("recipient", "merchant", "receiver", "address")):
                         _order = "totalVolume" if "volume" in _ql else "totalPayments"
-                        _gql = (f'{{ x402AddressSummaries(first:{_n}, where:{{role:RECIPIENT}}, '
+                        _gql = (f'{{ _meta {{ block {{ number timestamp }} }} '
+                                f'x402AddressSummaries(first:{_n}, where:{{role:RECIPIENT}}, '
                                 f'orderBy:{_order}, orderDirection:desc)'
                                 f'{{ address totalPayments totalVolumeDecimal }} }}')
                         _title = (f"Top {_n} x402 recipients by "
                                   f"{'volume (USDC)' if _order == 'totalVolume' else 'payment count'}")
                     elif any(w in _ql for w in ("daily", "per day", "over time", "trend", "volume", "stats")):
-                        _gql = ('{ x402DailyStats_collection(first:14, orderBy:date, '
+                        _gql = ('{ _meta { block { number timestamp } } '
+                                'x402DailyStats_collection(first:14, orderBy:date, '
                                 'orderDirection:desc){ date totalPayments totalVolumeDecimal } }')
                         _title = "x402 daily payments & volume (recent 14 days)"
                     _rows = None
+                    _meta = None
                     if _gql and _key:
                         try:
                             async with _httpx_ask.AsyncClient(timeout=30.0) as _c:
@@ -12102,7 +12110,9 @@ def build_app():
                                 _sr.raise_for_status()
                                 _sd = _sr.json()
                             if not _sd.get("errors") and _sd.get("data"):
-                                _rows = next(iter(_sd["data"].values())) or None
+                                _data = _sd["data"]
+                                _meta = _data.get("_meta")
+                                _rows = next((v for k, v in _data.items() if k != "_meta"), None) or None
                         except Exception:
                             _rows = None
                     if _rows:
@@ -12114,8 +12124,8 @@ def build_app():
                             "note": "x402-watch upstream returned no answer; served from the subgraph.",
                             "generated_at": datetime.now(timezone.utc).isoformat(),
                         }
-                        from warehouse_coverage import attach_to_payload as _attach_wh
-                        payload = _attach_wh(payload, question)
+                        from warehouse_coverage import attach_subgraph_fallback as _attach_sg
+                        payload = _attach_sg(payload, _meta)
                         from polling_endpoints import normalize_paid_response as _norm_paid
                         payload = _norm_paid(
                             payload,

@@ -641,27 +641,32 @@ def _extract_json_inner(raw: str):
                     except json.JSONDecodeError:
                         break  # malformed — fall through
 
-    # 5. Truncated JSON (max_tokens cut the object mid-field). Close open
-    # strings / arrays / objects so a recommendation that already arrived is
-    # not thrown away for a keyword fallback.
-    repaired = _close_truncated_json(stripped)
-    if repaired:
+    # 5. Truncated JSON (max_tokens cut the object mid-field). Recover only
+    # fields that finished before the cut. A half-written query_ready,
+    # curl_example or subgraph ID is dropped rather than served as complete.
+    repaired, truncated = _close_truncated_json(stripped)
+    if repaired and truncated:
         try:
             obj = json.loads(repaired)
             if isinstance(obj, dict) and (obj.get("recommendation") or obj.get("reason")):
-                obj["_truncated_repair"] = True
-                return obj
+                obj = _drop_incomplete_truncated_fields(obj, stripped)
+                if obj.get("recommendation") or obj.get("reason"):
+                    obj["_truncated_repair"] = True
+                    return obj
         except json.JSONDecodeError:
             pass
 
     return {"raw": raw, "parse_error": True}
 
 
-def _close_truncated_json(raw: str) -> str | None:
-    """Best-effort close of a JSON object cut off by max_tokens. None if hopeless."""
+def _close_truncated_json(raw: str) -> tuple[str | None, bool]:
+    """Best-effort close of a JSON object cut off by max_tokens.
+
+    Returns (repaired_or_None, was_truncated).
+    """
     start = (raw or "").find("{")
     if start < 0:
-        return None
+        return None, False
     s = raw[start:]
     stack: list[str] = []
     in_str = False
@@ -686,6 +691,7 @@ def _close_truncated_json(raw: str) -> str | None:
         elif ch in "}]":
             if stack and stack[-1] == ch:
                 stack.pop()
+    truncated = bool(in_str or stack)
     if in_str:
         if esc:
             out.append("\\")
@@ -699,7 +705,59 @@ def _close_truncated_json(raw: str) -> str | None:
     text = re.sub(r":\s*$", ": null", text)
     while stack:
         text += stack.pop()
-    return text
+    return text, truncated
+
+
+_SUBGRAPH_ID_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{40,50}$")
+
+
+def _drop_incomplete_truncated_fields(obj: dict, raw: str) -> dict:
+    """Remove query_ready / curl_example / subgraph IDs that the cut left unfinished."""
+    raw = raw or ""
+    qr = obj.get("query_ready")
+    drop_qr = False
+    if isinstance(qr, dict):
+        args = qr.get("args") if isinstance(qr.get("args"), dict) else qr
+        sid = str((args or {}).get("subgraph_id") or qr.get("subgraph_id") or "")
+        query = str((args or {}).get("query") or (args or {}).get("gql") or "")
+        if sid and not _SUBGRAPH_ID_RE.match(sid):
+            drop_qr = True
+        if query and query.count("{") != query.count("}"):
+            drop_qr = True
+        # Cut landed inside query_ready: the raw text never closed that object.
+        idx = raw.find('"query_ready"')
+        if idx != -1 and raw[idx:].count("{") > raw[idx:].count("}"):
+            drop_qr = True
+        if idx != -1 and raw.rstrip().endswith(query) and query:
+            drop_qr = True
+    if drop_qr:
+        obj.pop("query_ready", None)
+    curl = obj.get("curl_example")
+    if isinstance(curl, str):
+        idx = raw.find('"curl_example"')
+        if idx != -1:
+            # Value starts after the key's closing quote and the colon.
+            rest = raw[idx + len('"curl_example"'):]
+            q1 = rest.find('"')
+            if q1 == -1:
+                obj.pop("curl_example", None)
+            else:
+                i = q1 + 1
+                closed = False
+                esc = False
+                while i < len(rest):
+                    ch = rest[i]
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == '"':
+                        closed = True
+                        break
+                    i += 1
+                if not closed:
+                    obj.pop("curl_example", None)
+    return obj
 
 
 # ── Per-service working curl / npx examples injected when query_ready is null ─

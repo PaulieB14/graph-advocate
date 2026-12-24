@@ -32,6 +32,15 @@ class TestSelfServiceDetection(unittest.TestCase):
         self.assertTrue(ss.is_self_service_question("How do I integrate via x402?"))
         self.assertTrue(ss.is_self_service_question("What does Graph Advocate charge for /route?"))
 
+    def test_clear_self_service_variants_are_true(self):
+        import self_service as ss
+        for q in (
+            "what do you charge",
+            "how do I pay for Graph Advocate with x402",
+            "list your paid endpoints",
+        ):
+            self.assertTrue(ss.is_self_service_question(q), q)
+
     def test_data_questions_are_not_self_service(self):
         import self_service as ss
         for q in (
@@ -41,6 +50,14 @@ class TestSelfServiceDetection(unittest.TestCase):
             "How much x402 volume today?",
             "top Uniswap V3 pools on Ethereum by volume",
             "Best subgraph for Uniswap V3 on Arbitrum?",
+            "Can you show me the top x402 recipients on Base?",
+            "Can you give me daily x402 volume on Base?",
+            "Can you tell me the price of WETH on Uniswap V3?",
+            "How do I use The Graph to query Aave V3 borrow rates?",
+            "Could you find the endpoint for a Uniswap V4 subgraph?",
+            "Which subgraph do you recommend for token prices on Arbitrum?",
+            "Please show me Aave V3 markets on Ethereum",
+            "Could you list the top Uniswap V3 pools by volume?",
         ):
             self.assertFalse(ss.is_self_service_question(q), q)
 
@@ -88,6 +105,35 @@ class TestLivePreviewDoesNotHijackSelfService(unittest.TestCase):
         spec2 = lp._x402("top x402 services by payments on base")
         self.assertIsNotNone(spec2)
         self.assertIn("role: RECIPIENT", spec2["query"])
+        spec3 = lp._x402("can you show me the top x402 recipients on base?")
+        self.assertIsNotNone(spec3)
+        self.assertIn("x402AddressSummaries", spec3["query"])
+        # Daily volume is x402 data, not a recipient ranking, and not self-service.
+        spec4 = lp._x402("can you give me daily x402 volume on base?")
+        self.assertIsNotNone(spec4)
+        self.assertIn("x402DailyStats_collection", spec4["query"])
+
+    def test_polite_data_questions_are_not_self_service_previews(self):
+        import free_preview as fp
+        import live_preview as lp
+        os.environ.pop("GA_FREE_PREVIEW", None)
+        os.environ.pop("GA_LIVE_PREVIEW", None)
+        questions = (
+            "Can you show me the top x402 recipients on Base?",
+            "Can you give me daily x402 volume on Base?",
+            "Can you tell me the price of WETH on Uniswap V3?",
+            "How do I use The Graph to query Aave V3 borrow rates?",
+            "Could you find the endpoint for a Uniswap V4 subgraph?",
+            "Which subgraph do you recommend for token prices on Arbitrum?",
+        )
+        with fp._lock:
+            fp._hits.clear()
+        for i, q in enumerate(questions):
+            with mock.patch.object(lp, "_fetch", return_value=X402_RECIPIENTS):
+                prev = fp.build(q, f"polite-{i}")
+            self.assertIsNotNone(prev, q)
+            self.assertNotIn("paid_endpoints", prev, q)
+            self.assertNotIn("not an x402 recipient ranking", (prev.get("teaser") or "").lower(), q)
 
     def test_free_preview_for_buyer_question_is_not_a_ranking(self):
         import free_preview as fp
@@ -146,6 +192,27 @@ class TestPaidRouteSelfService(unittest.TestCase):
         self.assertFalse(d.get("_fallback"))
         self.assertEqual(f.call_count, 0)
 
+    def test_paid_route_polite_data_questions_are_not_introductions(self):
+        a2a, c = self._client()
+        rec = {"recommendation": "subgraph-registry", "reason": "data path", "confidence": "high"}
+        questions = (
+            "Can you show me the top x402 recipients on Base?",
+            "Can you give me daily x402 volume on Base?",
+            "Can you tell me the price of WETH on Uniswap V3?",
+            "How do I use The Graph to query Aave V3 borrow rates?",
+            "Could you find the endpoint for a Uniswap V4 subgraph?",
+            "Which subgraph do you recommend for token prices on Arbitrum?",
+        )
+        with mock.patch.object(a2a, "ask_graph_advocate", return_value=(dict(rec), None)):
+            for q in questions:
+                r = c.post("/route", json={"request": q, "execute": False})
+                if r.status_code == 404:
+                    self.skipTest("x402 route not mounted without CDP credentials")
+                self.assertEqual(r.status_code, 200, r.text[:300])
+                d = r.json()
+                self.assertFalse(d.get("_self_service"), q)
+                self.assertNotEqual(d.get("recommendation"), "introduction", q)
+
     def test_paid_route_ranking_question_still_gets_rows(self):
         import live_preview as lp
         a2a, c = self._client()
@@ -162,13 +229,33 @@ class TestPaidRouteSelfService(unittest.TestCase):
 
 
 class TestTruncationAndFallbackCache(unittest.TestCase):
-    def test_truncated_json_with_recommendation_is_repaired(self):
+    def test_truncated_json_keeps_recommendation_but_drops_cut_query(self):
         from advocate import _extract_json
         raw = '{"recommendation":"x402-analytics","reason":"top recipients","confidence":"high","query_ready":{"tool":"execute_query_by_subgraph_id","args":{"subgraph_id":"Cb56","query":"{ x402AddressSummaries'
         rec = _extract_json(raw)
         self.assertNotIn("parse_error", rec)
         self.assertEqual(rec["recommendation"], "x402-analytics")
         self.assertTrue(rec.get("_truncated_repair"))
+        self.assertNotIn("query_ready", rec)
+
+    def test_truncated_curl_and_subgraph_id_are_not_served_as_complete(self):
+        from advocate import _extract_json
+        raw = ('{"recommendation":"subgraph-registry","reason":"uni","confidence":"high",'
+               '"query_ready":{"tool":"execute_query_by_subgraph_id","args":'
+               '{"subgraph_id":"5zvR82QoaXYFyDEKLZ9","query":"{ pools { id } }"}},'
+               '"curl_example":"curl -X POST https://gateway.thegraph.com')
+        rec = _extract_json(raw)
+        self.assertTrue(rec.get("_truncated_repair"))
+        self.assertNotIn("query_ready", rec)  # subgraph id was cut short
+        self.assertNotIn("curl_example", rec)
+
+    def test_truncated_repair_is_not_cached(self):
+        import route_fast
+        route_fast._cache.clear()
+        repaired = {"recommendation": "token-api", "reason": "balances",
+                    "confidence": "high", "_truncated_repair": True}
+        route_fast._store("k-trunc", repaired)
+        self.assertIsNone(route_fast.cached("k-trunc"))
 
     def test_max_tokens_retry_asks_for_compact_json(self):
         import advocate
@@ -239,7 +326,7 @@ class TestAskCoverage(unittest.TestCase):
         import warehouse_coverage as wc
         wc.reset_for_tests()
 
-    def test_stale_coverage_from_buyer_answer(self):
+    def test_stale_month_coverage_does_not_claim_an_exact_age(self):
         import warehouse_coverage as wc
         payload = {
             "question": BUYER_ASK,
@@ -248,18 +335,40 @@ class TestAskCoverage(unittest.TestCase):
         }
         out = wc.attach_to_payload(payload, BUYER_ASK, now=date(2026, 12, 24))
         cov = out["warehouse_coverage"]
-        self.assertEqual(cov["start"], "2025-05-09")
-        self.assertEqual(cov["end"], "2026-06-03")
+        self.assertEqual(cov["start"], "2025-05")
+        self.assertEqual(cov["end"], "2026-06")
+        self.assertEqual(cov["precision"], "month")
         self.assertTrue(cov["stale"])
         self.assertTrue(out["data_stale"])
-        self.assertIn("Warehouse coverage: 2025-05-09 to 2026-06-03", out["answer"])
+        self.assertNotIn("age_days", cov)
+        self.assertIn("Warehouse coverage: 2025-05 to 2026-06", out["answer"])
         self.assertIn("STALE", out["answer"])
+        self.assertIn("June 2026", out["answer"])
+        self.assertNotRegex(out["answer"], r"\b\d+ days old\b")
         self.assertIn("132,187,043", out["answer"])
 
-    def test_fresh_coverage_is_not_flagged_stale(self):
+    def test_caller_answer_cannot_narrow_or_unstale_coverage(self):
+        import warehouse_coverage as wc
+        week = {
+            "answer": "Warehouse payments from 2025-07-01 to 2025-07-07: 12345 rows.",
+            "sql_trace": [{"sql": "SELECT COUNT(*) FROM settlements WHERE day BETWEEN '2025-07-01' AND '2025-07-07'"}],
+        }
+        wc.attach_to_payload(week, "warehouse rows from 2025-07-01 to 2025-07-07", now=date(2026, 12, 24))
+        mention = {"answer": "As of 2026-12-24 the warehouse still answers questions.", "sql_trace": []}
+        wc.attach_to_payload(mention, "is the warehouse current on 2026-12-24?", now=date(2026, 12, 24))
+        later = wc.attach_to_payload({"answer": "Top recipient is 0xabc."},
+                                     "top recipients last 30 days", now=date(2026, 12, 24))
+        cov = later["warehouse_coverage"]
+        self.assertEqual(cov["start"], "2025-05")
+        self.assertEqual(cov["end"], "2026-06")
+        self.assertTrue(cov["stale"])
+        self.assertTrue(later["data_stale"])
+        self.assertNotEqual(cov.get("row_count"), 12345)
+
+    def test_fresh_day_coverage_from_trustworthy_source_is_not_stale(self):
         import warehouse_coverage as wc
         wc.reset_for_tests(start="2026-12-01", end="2026-12-23", precision="day",
-                           source="observed_from_answer")
+                           source="x402-watch-ask-page")
         payload = {"answer": "Volume rose.", "sql_trace": []}
         out = wc.attach_to_payload(payload, "When did volume inflect?", now=date(2026, 12, 24))
         self.assertFalse(out["warehouse_coverage"]["stale"])
@@ -322,10 +431,80 @@ class TestAskCoverage(unittest.TestCase):
         self.assertIn("data_stale", d)
         self.assertIn("Warehouse coverage:", d["answer"])
         self.assertIn("132,187,043", d["answer"])
+        self.assertEqual(d["warehouse_coverage"]["start"], "2025-05")
+        self.assertEqual(d["warehouse_coverage"]["end"], "2026-06")
         # Existing fields stay.
         self.assertIn("sql_trace", d)
         self.assertIn("model", d)
         self.assertEqual(d["question"], BUYER_ASK)
+
+
+class TestAskSubgraphFallbackFreshness(unittest.TestCase):
+    def test_subgraph_fallback_is_not_labelled_as_warehouse(self):
+        import warehouse_coverage as wc
+        payload = {
+            "question": "top x402 recipients",
+            "answer": "Top 10 x402 recipients by payment count",
+            "note": "x402-watch upstream returned no answer; served from the subgraph.",
+            "source": "x402-omnigraph subgraph (Cb56epg3…) via The Graph gateway",
+        }
+        out = wc.attach_subgraph_fallback(payload, {"block": {"number": 39000000, "timestamp": 1766505600}})
+        self.assertNotIn("warehouse_coverage", out)
+        self.assertNotIn("data_stale", out)
+        self.assertNotIn("Warehouse coverage", out["answer"])
+        self.assertNotIn("STALE", out["answer"])
+        self.assertIn("live x402-omnigraph subgraph", out["answer"])
+        self.assertIn("not the settlements warehouse", out["answer"])
+        self.assertEqual(out["subgraph_freshness"]["indexed_block"], 39000000)
+        self.assertFalse(out["subgraph_freshness"]["warehouse"])
+
+    def test_paid_ask_fallback_handler_uses_subgraph_freshness(self):
+        import warehouse_coverage as wc
+        wc.reset_for_tests()
+        import x402.http.middleware.fastapi as mw
+        import a2a_server
+        from starlette.testclient import TestClient
+
+        class _EmptyAsk:
+            def raise_for_status(self): pass
+            def json(self):
+                return {"answer": "", "trace": [], "model": "x", "total_ms": 1}
+
+        class _Subgraph:
+            def raise_for_status(self): pass
+            def json(self):
+                return {"data": {
+                    "_meta": {"block": {"number": 39000000, "timestamp": 1766505600}},
+                    "x402AddressSummaries": [
+                        {"address": "0xaaa", "totalPayments": "9", "totalVolumeDecimal": "1.0"}
+                    ],
+                }}
+
+        class _Client:
+            def __init__(self, *a, **k): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def post(self, url, *a, **k):
+                if "x402-watch" in str(url):
+                    return _EmptyAsk()
+                return _Subgraph()
+
+        with mock.patch.object(mw, "PaymentMiddlewareASGI", lambda app, **kw: app):
+            app = a2a_server.build_app()
+        c = TestClient(app)
+        with mock.patch.dict(os.environ, {"GRAPH_API_KEY": "test"}), \
+             mock.patch("httpx.AsyncClient", _Client):
+            r = c.post("/ask", json={"question": "top x402 recipients"})
+        if r.status_code == 404:
+            self.skipTest("x402 /ask not mounted without CDP credentials")
+        self.assertEqual(r.status_code, 200, r.text[:400])
+        d = r.json()
+        self.assertIn("served from the subgraph", d.get("note", ""))
+        self.assertNotIn("warehouse_coverage", d)
+        self.assertNotIn("data_stale", d)
+        self.assertNotIn("Warehouse coverage", d.get("answer", ""))
+        self.assertIn("subgraph_freshness", d)
+        self.assertEqual(d["subgraph_freshness"]["indexed_block"], 39000000)
 
 
 class TestOnchainCoverageNote(unittest.TestCase):
