@@ -46,6 +46,9 @@ class TestSelfServiceDetection(unittest.TestCase):
             "can I pay with an API key",
             "How much does /lido-lend cost?",
             "How do I call /ask?",
+            "How much is /lido-lend/position?",
+            "How much does `/ask` cost?",
+            "price of \"/route\"",
         ):
             self.assertTrue(ss.is_self_service_question(q), q)
 
@@ -71,6 +74,20 @@ class TestSelfServiceDetection(unittest.TestCase):
             "Which protocols support API keys?",
             "What is the price of ETH?",
             "Lido Lend borrow rate",
+            "What is the bid/ask price for ETH on Hyperliquid?",
+            "Show me bid/ask spread cost on Uniswap WETH pools",
+            "average price/route for swaps on 1inch",
+            "Compare the pricing of WETH on https://app.uniswap.org/routes",
+            "How much volume did /onchain-x402/address settle last week?",
+            "How much USDC did wallets send to /route in October?",
+            "What services do you provide data for on Solana?",
+            "What do you provide for Solana DEX trades?",
+            "can I pay with an API key on Alchemy?",
+            "bid/ask spread on Hyperliquid ETH",
+            "What is the price/route for a 1inch swap?",
+            "How much did /ask return for top recipients last week?",
+            "What services do you provide on Base?",
+            "can I pay with an API key for Infura?",
         ):
             self.assertFalse(ss.is_self_service_question(q), q)
 

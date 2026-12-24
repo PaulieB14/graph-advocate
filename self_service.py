@@ -33,10 +33,13 @@ _DATA_PATH_RE = re.compile(
 
 _GA_NAME_RE = re.compile(r"\b(?:graph[\s-]?advocate|graphadvocate)\b", re.I)
 
-_PAY_OR_CALL_RE = re.compile(
-    r"\b(?:cost|costs|price|pricing|charge|charges|pay|paying|payment|"
-    r"prepaid|api[\s-]?keys?|how (?:do|can|to) (?:i|we) (?:call|use|post)|"
-    r"how much)\b",
+# Phrases that may continue a self-service question. Anything else after the
+# matched phrase (especially "for/on <chain or product>") stays on the data path.
+_SELF_CONTINUE_RE = re.compile(
+    r"^(?:$|[?.!,;:]|"
+    r"(?:and|or)\b|"
+    r"(?:via|with)\s+(?:x402|a\s+)?(?:prepaid|api|payment)|"
+    r".*\b(?:x402|graph[\s-]?advocate|graphadvocate|prepaid|integrat\w*|api[\s-]?keys?)\b)",
     re.I,
 )
 
@@ -59,6 +62,17 @@ _SELF_ASK_RE = re.compile(
     re.I,
 )
 
+# Cost, payment or call wording that is about the path itself.
+_PATH_WRAP = r"[`'\"(]?"
+_PATH_ABOUT_RE = (
+    r"(?:how much (?:does|do|is|are)\s+" + _PATH_WRAP + r"{path}" + _PATH_WRAP + r"(?:\s+cost)?)"
+    r"|(?:(?:what(?:'s| is) )?(?:the )?(?:price|cost|pricing) of\s+" + _PATH_WRAP + r"{path}" + _PATH_WRAP + r")"
+    r"|(?:" + _PATH_WRAP + r"{path}" + _PATH_WRAP + r"\s+cost)"
+    r"|(?:how (?:do|can|to) (?:i|we) (?:pay for|call|use|post(?:\s+to)?)\s+" + _PATH_WRAP + r"{path}" + _PATH_WRAP + r")"
+    r"|(?:(?:pay|paying|charge|charges) for\s+" + _PATH_WRAP + r"{path}" + _PATH_WRAP + r")"
+    r"|(?:what does\s+" + _PATH_WRAP + r"{path}" + _PATH_WRAP + r"\s+cost)"
+)
+
 
 def _catalog_paths() -> list[str]:
     """Paid paths from `_PAID_CATALOG`. Empty if the catalog cannot be loaded."""
@@ -70,15 +84,38 @@ def _catalog_paths() -> list[str]:
     return sorted(paths, key=len, reverse=True)
 
 
+def _standalone_path_re(path: str) -> re.Pattern:
+    """Catalog path as its own token, or as the path of a graphadvocate.com URL."""
+    escaped = re.escape(path)
+    return re.compile(
+        r"(?:(?<=^)|(?<=[\s'\"`(])|(?<=graphadvocate\.com))"
+        + escaped
+        + r"(?=$|[\s)\]\},.\?!:;'\"`])",
+        re.I,
+    )
+
+
 def _asks_about_own_paid_path(text: str) -> bool:
     """True when the caller asks the cost, payment, or call shape of a catalog path."""
-    if not _PAY_OR_CALL_RE.search(text):
-        return False
-    low = text.lower()
     for path in _catalog_paths():
-        if path.lower() in low:
+        if not _standalone_path_re(path).search(text):
+            continue
+        about = re.compile(_PATH_ABOUT_RE.format(path=re.escape(path)), re.I)
+        if about.search(text):
             return True
     return False
+
+
+def _self_ask_match(text: str) -> bool:
+    m = _SELF_ASK_RE.search(text)
+    if not m:
+        return False
+    rest = text[m.end():].strip()
+    if not rest or rest[0] in "?.!,;:":
+        return True
+    if re.match(r"(?:for|on|about|regarding)\b", rest, re.I):
+        return False
+    return bool(_SELF_CONTINUE_RE.search(rest))
 
 
 def is_self_service_question(text: str | None) -> bool:
@@ -97,7 +134,7 @@ def is_self_service_question(text: str | None) -> bool:
         return True
     if _DATA_PATH_RE.search(raw):
         return False
-    if _SELF_ASK_RE.search(raw):
+    if _self_ask_match(raw):
         return True
     if _GA_NAME_RE.search(raw) and re.search(
             r"\b(?:offer|provide|services?|endpoints?|charg(?:e|es)|pric(?:e|es|ing)|"
