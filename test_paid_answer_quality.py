@@ -38,6 +38,14 @@ class TestSelfServiceDetection(unittest.TestCase):
             "what do you charge",
             "how do I pay for Graph Advocate with x402",
             "list your paid endpoints",
+            "What services do you provide?",
+            "How much does /route cost?",
+            "Do you support prepaid API keys?",
+            "what is the price of /ask",
+            "how do prepaid keys work",
+            "can I pay with an API key",
+            "How much does /lido-lend cost?",
+            "How do I call /ask?",
         ):
             self.assertTrue(ss.is_self_service_question(q), q)
 
@@ -58,6 +66,11 @@ class TestSelfServiceDetection(unittest.TestCase):
             "Which subgraph do you recommend for token prices on Arbitrum?",
             "Please show me Aave V3 markets on Ethereum",
             "Could you list the top Uniswap V3 pools by volume?",
+            "What services does Aave provide?",
+            "How much does it cost to borrow WETH on Aave?",
+            "Which protocols support API keys?",
+            "What is the price of ETH?",
+            "Lido Lend borrow rate",
         ):
             self.assertFalse(ss.is_self_service_question(q), q)
 
@@ -505,6 +518,87 @@ class TestAskSubgraphFallbackFreshness(unittest.TestCase):
         self.assertNotIn("Warehouse coverage", d.get("answer", ""))
         self.assertIn("subgraph_freshness", d)
         self.assertEqual(d["subgraph_freshness"]["indexed_block"], 39000000)
+
+
+class TestAsk402WarehousePreview(unittest.TestCase):
+    def setUp(self):
+        import warehouse_coverage as wc
+        import free_preview as fp
+        wc.reset_for_tests()
+        os.environ.pop("GA_FREE_PREVIEW", None)
+        os.environ.pop("GA_LIVE_PREVIEW", None)
+        with fp._lock:
+            fp._hits.clear()
+
+    def test_ask_warehouse_preview_names_ask_and_coverage_without_paid_answer(self):
+        import free_preview as fp
+        prev = fp.build(BUYER_ASK, "ask-wh", pay_url="https://graphadvocate.com/ask", price="$0.05")
+        self.assertIsNotNone(prev)
+        self.assertIn("/ask", prev["teaser"])
+        self.assertIn("x402 Base settlements warehouse", prev["teaser"])
+        self.assertIn("Warehouse coverage:", prev["teaser"])
+        self.assertIn("SQL trace", prev["full_answer_includes"])
+        self.assertIn("warehouse_coverage", prev)
+        self.assertEqual(prev["warehouse_coverage"]["start"], "2025-05")
+        self.assertEqual(prev["warehouse_coverage"]["end"], "2026-06")
+        blob = json.dumps(prev)
+        self.assertNotIn("132,187,043", blob)
+        self.assertNotIn("15,500+", prev["teaser"])
+        self.assertNotIn("best-matching subgraph", prev["full_answer_includes"])
+
+    def test_unrelated_ask_question_may_still_point_to_route(self):
+        import free_preview as fp
+        prev = fp.build("write a poem about the moon tonight please", "ask-unrel",
+                        pay_url="https://graphadvocate.com/ask", price="$0.05")
+        self.assertIsNotNone(prev)
+        self.assertIn("/route", prev["teaser"])
+        self.assertNotIn("x402 Base settlements warehouse", prev["teaser"])
+
+    def test_route_x402_ranking_preview_still_uses_live_rows(self):
+        import free_preview as fp
+        import live_preview as lp
+        with mock.patch.object(lp, "_fetch", return_value=X402_RECIPIENTS):
+            prev = fp.build("top x402 recipients on Base", "route-rank",
+                            pay_url="https://graphadvocate.com/route", price="$0.01")
+        self.assertIn("live_preview", prev)
+        self.assertEqual(prev["preview_kind"], "live_rows")
+
+    def test_route_self_service_preview_unchanged(self):
+        import free_preview as fp
+        prev = fp.build(BUYER_ROUTE, "route-ss", pay_url="https://graphadvocate.com/route", price="$0.01")
+        self.assertIn("paid_endpoints", prev)
+        self.assertIn("not an x402 recipient ranking", prev["teaser"].lower())
+
+    def test_actual_ask_402_carries_warehouse_preview(self):
+        import a2a_server
+        from starlette.testclient import TestClient
+        client = TestClient(a2a_server.build_app())
+        # GET /ask is the unpaid 402 challenge this environment can serve.
+        # POST /ask hits the same free_preview builder, but the local
+        # facilitator does not advertise exact on eip155:8453.
+        r = client.get("/ask", params={"question": BUYER_ASK})
+        self.assertEqual(r.status_code, 402, r.text[:300])
+        d = r.json()
+        prev = d.get("free_preview") or {}
+        self.assertIn("warehouse_coverage", d)
+        self.assertIn("/ask", prev.get("teaser", ""))
+        self.assertIn("x402 Base settlements warehouse", prev.get("teaser", ""))
+        self.assertIn("SQL trace", prev.get("full_answer_includes", ""))
+        self.assertIn("Warehouse coverage:", prev.get("teaser", ""))
+        self.assertNotIn("132,187,043", json.dumps(prev))
+        self.assertNotIn("15,500+", prev.get("teaser", ""))
+        self.assertEqual(prev.get("warehouse_coverage", {}).get("end"), d["warehouse_coverage"]["end"])
+        # Existing 402 fields stay.
+        self.assertIn("accepts", d)
+        try:
+            posted = client.post("/ask", json={"question": BUYER_ASK})
+        except Exception as exc:
+            if "exact" in str(exc) and "eip155:8453" in str(exc):
+                return
+            raise
+        if posted.status_code == 402:
+            pprev = posted.json().get("free_preview") or {}
+            self.assertIn("x402 Base settlements warehouse", pprev.get("teaser", ""))
 
 
 class TestOnchainCoverageNote(unittest.TestCase):

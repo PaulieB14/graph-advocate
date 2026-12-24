@@ -33,22 +33,52 @@ _DATA_PATH_RE = re.compile(
 
 _GA_NAME_RE = re.compile(r"\b(?:graph[\s-]?advocate|graphadvocate)\b", re.I)
 
-# Explicit questions about this service. Polite "you/your" alone is not enough.
+_PAY_OR_CALL_RE = re.compile(
+    r"\b(?:cost|costs|price|pricing|charge|charges|pay|paying|payment|"
+    r"prepaid|api[\s-]?keys?|how (?:do|can|to) (?:i|we) (?:call|use|post)|"
+    r"how much)\b",
+    re.I,
+)
+
 _SELF_ASK_RE = re.compile(
-    r"\bwhat (?:data )?services do you offer\b"
-    r"|\bwhat do you (?:offer|charge)\b"
+    r"\bwhat (?:data )?services do you (?:offer|provide)\b"
+    r"|\bwhat do you (?:offer|provide|charge)\b"
     r"|\bhow much do you charge\b"
     r"|\blist your (?:paid )?(?:endpoints|services)\b"
     r"|\byour paid endpoints\b"
     r"|\byour (?:paid )?services\b"
+    r"|\bdo you support prepaid(?:\s+api)?(?:\s+keys?)?\b"
+    r"|\bhow do prepaid(?:\s+api)? keys? work\b"
+    r"|\bcan i pay with (?:an? )?(?:prepaid )?api key\b"
     r"|\bhow do i (?:pay|integrate)(?:\s+for)?\s+(?:graph[\s-]?advocate|graphadvocate)\b"
     r"|\bhow do i integrate via x402\b"
     r"|\bintegrate via x402\b"
     r"|\bhow do i pay for graph[\s-]?advocate with x402\b"
-    r"|\bgraph[\s-]?advocate.{0,40}\b(?:charg(?:e|es|ing)|pric(?:e|es|ing)|endpoints?|integrat\w*|x402)\b"
-    r"|\b(?:charg(?:e|es|ing)|pric(?:e|es|ing)|endpoints?|integrat\w*).{0,40}\bgraph[\s-]?advocate\b",
+    r"|\bgraph[\s-]?advocate.{0,40}\b(?:charg(?:e|es|ing)|pric(?:e|es|ing)|endpoints?|integrat\w*|x402|prepaid)\b"
+    r"|\b(?:charg(?:e|es|ing)|pric(?:e|es|ing)|endpoints?|integrat\w*|prepaid).{0,40}\bgraph[\s-]?advocate\b",
     re.I,
 )
+
+
+def _catalog_paths() -> list[str]:
+    """Paid paths from `_PAID_CATALOG`. Empty if the catalog cannot be loaded."""
+    try:
+        catalog, _ = _catalog_and_route_price()
+    except Exception:
+        return []
+    paths = [str(e.get("path")) for e in catalog.values() if e.get("path")]
+    return sorted(paths, key=len, reverse=True)
+
+
+def _asks_about_own_paid_path(text: str) -> bool:
+    """True when the caller asks the cost, payment, or call shape of a catalog path."""
+    if not _PAY_OR_CALL_RE.search(text):
+        return False
+    low = text.lower()
+    for path in _catalog_paths():
+        if path.lower() in low:
+            return True
+    return False
 
 
 def is_self_service_question(text: str | None) -> bool:
@@ -60,12 +90,17 @@ def is_self_service_question(text: str | None) -> bool:
     if not text or not str(text).strip():
         return False
     raw = str(text).strip()
+    # Own paid paths must be recognised before the data-path veto: catalog
+    # paths such as /lido-lend contain words the veto otherwise treats as
+    # protocol data, and "price of /ask" contains "price of".
+    if _asks_about_own_paid_path(raw):
+        return True
     if _DATA_PATH_RE.search(raw):
         return False
     if _SELF_ASK_RE.search(raw):
         return True
     if _GA_NAME_RE.search(raw) and re.search(
-            r"\b(?:offer|services?|endpoints?|charg(?:e|es)|pric(?:e|es|ing)|"
+            r"\b(?:offer|provide|services?|endpoints?|charg(?:e|es)|pric(?:e|es|ing)|"
             r"integrat\w*|how do i pay|x402|prepaid|api[\s-]?key)\b", raw, re.I):
         return True
     return False

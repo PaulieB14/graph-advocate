@@ -352,6 +352,50 @@ def _feedback_ask() -> dict | None:
         return None
 
 
+_WAREHOUSE_Q_RE = re.compile(
+    r"\b(?:warehouse|settlement rows?|date range|x402 settlements? warehouse|"
+    r"settlements warehouse)\b",
+    re.I,
+)
+
+
+def _is_ask_pay_url(pay_url: str | None) -> bool:
+    path = (pay_url or "").split("?", 1)[0].rstrip("/")
+    return path.endswith("/ask")
+
+
+def _is_warehouse_question(text: str | None) -> bool:
+    return bool(text and _WAREHOUSE_Q_RE.search(text))
+
+
+def _ask_warehouse_preview(question: str, pay_url: str, price: str) -> dict[str, Any]:
+    """Unpaid /ask preview for a warehouse question. No row count, no paid answer."""
+    from warehouse_coverage import coverage_sentence, snapshot
+    cov = snapshot()
+    sentence = coverage_sentence(cov)
+    return {
+        "free": True,
+        "teaser": (
+            "POST /ask answers this from the x402 Base settlements warehouse. "
+            + sentence
+        ),
+        "full_answer_includes": (
+            "a natural-language answer plus the SQL trace, and the warehouse "
+            "coverage window with a stale-data flag"
+        ),
+        "warehouse_coverage": cov,
+        "cta": (
+            f"Pay {price} USDC on Base for the full answer: re-POST the same body to {pay_url} "
+            "with an x402 `X-PAYMENT` header (any x402 SDK, e.g. x402-fetch / x402-axios, signs and retries automatically)."
+        ),
+        "preview_kind": "source_recommendation",
+        "live_rows_note": (
+            "No live rows for this question: the paid /ask answer is warehouse Q&A "
+            "with the SQL trace, not a subgraph ranking."
+        ),
+    }
+
+
 def build(text: str | None, caller_key: str | None, pay_url: str = "https://graphadvocate.com/route",
           price: str = "$0.01", live: bool = True) -> dict | None:
     """Return the teaser dict, or None (disabled / probe / spam / rate-limited).
@@ -370,6 +414,13 @@ def build(text: str | None, caller_key: str | None, pay_url: str = "https://grap
             return out
     except Exception as exc:
         log.warning("self-service preview failed: %s", type(exc).__name__)
+    if _is_ask_pay_url(pay_url) and _is_warehouse_question(text):
+        out = _ask_warehouse_preview(text or "", pay_url=pay_url, price=price)
+        fb = _feedback_ask()
+        if fb:
+            out["feedback"] = fb
+        log.info("free_preview_served topic=ask-warehouse path=/ask live=False")
+        return out
     low = (text or "").lower()
     topic, src, ep, full, example = _match_topic(low)
     out: dict[str, Any] = {
