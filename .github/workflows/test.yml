@@ -41,6 +41,7 @@ jobs:
           python test_base_rpc.py
           python test_rate_limit_shadow.py
           python test_paid_answer_quality.py
+          python test_audit_dec28.py
 
       - name: Smoke-import server modules
         run: |

@@ -805,7 +805,9 @@ def _pick_output_example(user_text: str | None) -> tuple[str, dict]:
     poly = "polymarket" in t
     hl = "hyperliquid" in t or "perp" in t
     label = None
-    if has("ghost-fill", "ghost fill"):
+    if "basis" in t and ("uniswap" in t or "spot" in t) and ("hyperliquid" in t or "perp" in t):
+        label = "uniswap/basis"
+    elif has("ghost-fill", "ghost fill"):
         label = "polymarket/risk"
     elif poly and has("pnl", "p&l", "hifo", "fifo", "lifo"):
         label = "polymarket/pnl"
@@ -825,6 +827,10 @@ def _pick_output_example(user_text: str | None) -> tuple[str, dict]:
         label = "hyperliquid/score"
     elif has("x402") and has("summary", "lifetime", "received", "payer", "payment"):
         label = "onchain-x402/address"
+    elif poly:
+        label = "polymarket/pnl-quick"
+    elif hl:
+        label = "hyperliquid/risk"
     else:
         try:
             import lido_lend_intel as _ll
@@ -833,8 +839,38 @@ def _pick_output_example(user_text: str | None) -> tuple[str, dict]:
         except Exception:
             pass
     if label and label in _A2A_OUTPUT_EXAMPLES:
-        return label, _A2A_OUTPUT_EXAMPLES[label]
-    return "routing", _A2A_ROUTING_EXAMPLE
+        return label, _as_illustrative_example(_A2A_OUTPUT_EXAMPLES[label])
+    return "routing", _as_illustrative_example(_A2A_ROUTING_EXAMPLE)
+
+
+_ILLUSTRATIVE_LABEL = "illustrative example (static sample, not live data)"
+
+
+def _as_illustrative_example(example):
+    """Mark a 402 sample as illustrative so it is never read as a live result."""
+    if not isinstance(example, dict):
+        return example
+    out = dict(example)
+    result = out.get("result")
+    if isinstance(result, dict):
+        result = dict(result)
+        result["label"] = _ILLUSTRATIVE_LABEL
+        result["note"] = (
+            "Static sample payload for shape only, including any indexed_block. "
+            "Not a live query result."
+        )
+        out["result"] = result
+    out["illustrative"] = True
+    out["example_note"] = "Illustrative sample of a paid response shape. Not live data."
+    return out
+
+
+def _http_402_output_example(user_text: str | None, fallback):
+    """Pick a protocol-matching illustrative sample for an HTTP 402 body."""
+    label, picked = _pick_output_example(user_text)
+    if label != "routing":
+        return picked
+    return _as_illustrative_example(fallback)
 
 
 def _x402_payment_required_response(*, anonymous: bool = False, user_text: str | None = None) -> dict:
@@ -3787,6 +3823,12 @@ class GraphAdvocateExecutor(AgentExecutor):
         # who just settled USDC is the one caller who must get a freshly routed
         # answer, and the one for whom a stale or wrong hit is unrecoverable.
         _cached_resp = None if _is_paid_request else _get_cached_response(user_text)
+        try:
+            from advocate import is_caller_schema_request as _is_caller_schema
+            if _is_caller_schema(user_text):
+                _cached_resp = None  # caller-schema jobs must not replay a routing refusal
+        except Exception:
+            _is_caller_schema = lambda _t: False  # noqa: E731
         if _cached_resp is not None:
             log.info(f"CACHED   task={task_id} | serving persistent cached response")
             # Cached routing text is replayable; live rows are not, so re-attach fresh ones.
@@ -4009,8 +4051,18 @@ class GraphAdvocateExecutor(AgentExecutor):
         else:
             tool_name = "?"
 
-        # Fix 3: Add cache_for_seconds so agents know how long to cache
-        if "cache_for_seconds" not in rec:
+        # Fix 3: Add cache_for_seconds so agents know how long to cache.
+        # Caller-schema JSON replies must keep the shape the caller asked for.
+        _caller_schema_reply = False
+        try:
+            from advocate import is_caller_schema_request, sanitize_caller_schema_reply
+            _caller_schema_reply = is_caller_schema_request(user_text)
+        except Exception:
+            sanitize_caller_schema_reply = None  # type: ignore
+        if _caller_schema_reply:
+            if sanitize_caller_schema_reply:
+                rec = sanitize_caller_schema_reply(rec, user_text)
+        elif "cache_for_seconds" not in rec:
             if service in ("token-api",):
                 rec["cache_for_seconds"] = 300  # 5 min — live data
             elif service in ("subgraph-registry", "substreams"):
@@ -4023,7 +4075,7 @@ class GraphAdvocateExecutor(AgentExecutor):
         log.info(f"ROUTED   task={task_id} | {service} ({confidence}) → {tool_name}")
 
         # ── Priority markers for paid (x402-verified) requests ──────────────
-        if _is_paid_request:
+        if _is_paid_request and not _caller_schema_reply:
             rec["priority"] = True
             rec["paid"] = True
             rec["tier"] = "premium"
@@ -4037,7 +4089,7 @@ class GraphAdvocateExecutor(AgentExecutor):
             "payment-failed", "benchmark", "cached",
         }
         try:
-            if not _is_paid_request and service not in _SKIP_TIP_SERVICES:
+            if not _is_paid_request and not _caller_schema_reply and service not in _SKIP_TIP_SERVICES:
                 count = _get_daily_count(sender_id)
                 if count == 5:
                     rec["tip"] = {
@@ -4056,7 +4108,7 @@ class GraphAdvocateExecutor(AgentExecutor):
         # Free A2A answers get the same live rows the 402 preview shows (top 3, cached,
         # silent fallback), so the free tier demonstrates real data, not just routing.
         try:
-            if (not _is_paid_request and service not in _SKIP_TIP_SERVICES
+            if (not _is_paid_request and not _caller_schema_reply and service not in _SKIP_TIP_SERVICES
                     and not isinstance(rec.get("executed"), dict) and "live_preview" not in rec):
                 import free_preview as _fpl
                 _lv = await asyncio.to_thread(_fpl.live_for_text, user_text)
@@ -6534,7 +6586,8 @@ async def preview_endpoint(request: Request):
         return JSONResponse({**base, "error": "missing_q",
                              "usage": "GET /preview?q=top%20Uniswap%20V3%20pools%20on%20Ethereum%20by%20volume",
                              "covers": ["Uniswap V3 (Ethereum, Base, Optimism)", "Aave V3 (Ethereum, Polygon, Arbitrum, Avalanche, Gnosis)",
-                                        "Compound V3 Ethereum", "ENS names", "Polymarket protocol totals"]},
+                                        "Compound V3 Ethereum", "ENS names", "Polymarket protocol totals",
+                                        "Curve pools (Ethereum)", "Lido Lend"]},
                             status_code=400, headers={"Access-Control-Allow-Origin": "*"})
     hdrs = {k.lower(): v for k, v in request.headers.items()}
     ckey = _fp.caller_key_from_headers(hdrs, request.client.host if request.client else None)
@@ -12480,10 +12533,11 @@ def build_app():
                                         "confidence": "high",
                                         "query_ready": {"tool": "execute_query_by_subgraph_id", "args": {"subgraph_id": "5zvR82QoaXYFyDEKLZ9t6v9adgnptxYpKpSbxtgVENFV", "gql": "{ pools(first: 10, orderBy: volumeUSD, orderDirection: desc) { id feeTier volumeUSD token0 { symbol } token1 { symbol } } }"}},
                                         "result": {
-                                            "label": "live result (real rows from The Graph)",
+                                            "label": "illustrative example (static sample, not live data)",
                                             "rows": [{"id": "0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640", "feeTier": "0.05%", "volumeUSD": "$609.17B", "token0_symbol": "USDC", "token1_symbol": "WETH"}],
                                             "row_count": 10,
                                             "indexed_block": 26395665,
+                                            "note": "Static sample payload for shape only, including this indexed_block. Not a live query result.",
                                         },
                                         "alternatives": [],
                                     },
@@ -13337,14 +13391,24 @@ def build_app():
                                 "accepts": accepts,
                             })
                         if example is not None:
-                            enriched["output_example"] = example
+                            _q_for_example = None
+                            try:
+                                _jb_ex = json.loads(b"".join(_req_chunks) or b"{}")
+                                if isinstance(_jb_ex, dict):
+                                    _q_for_example = next((str(_jb_ex[k]) for k in ("request", "question", "query", "q", "prompt", "text") if _jb_ex.get(k)), None)
+                            except Exception:
+                                _q_for_example = None
+                            enriched["output_example"] = _http_402_output_example(_q_for_example, example)
+                            enriched["output_example_note"] = (
+                                "Illustrative sample of a paid response shape. Not live data."
+                            )
                             enriched["hint"] = (
                                 "POST the same body again with an x402 `PAYMENT-SIGNATURE` "
-                                "header (v2) or `X-PAYMENT` (v1) to receive a payload "
-                                "matching `output_example`. Most x402 SDKs handle the "
-                                "signing + retry automatically; the example is also "
-                                "available base64-encoded in the `payment-required` "
-                                "response header."
+                                "header (v2) or `X-PAYMENT` (v1) to receive the paid payload. "
+                                "`output_example` is an illustrative static sample, not a live "
+                                "result. Most x402 SDKs handle the signing + retry automatically; "
+                                "the example is also available base64-encoded in the "
+                                "`payment-required` response header."
                             )
                         elif accepts:
                             enriched["hint"] = (
