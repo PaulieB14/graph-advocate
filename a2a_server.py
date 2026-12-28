@@ -827,10 +827,6 @@ def _pick_output_example(user_text: str | None) -> tuple[str, dict]:
         label = "hyperliquid/score"
     elif has("x402") and has("summary", "lifetime", "received", "payer", "payment"):
         label = "onchain-x402/address"
-    elif poly:
-        label = "polymarket/pnl-quick"
-    elif hl:
-        label = "hyperliquid/risk"
     else:
         try:
             import lido_lend_intel as _ll
@@ -2215,6 +2211,33 @@ def _encode_payment_required_header(payload: dict) -> bytes:
     """Base64-encode a v2 PaymentRequired object for the payment-required header."""
     import base64 as _b64pr
     return _b64pr.b64encode(json.dumps(payload, separators=(",", ":")).encode())
+
+
+def _sync_payment_required_example(pr_b64: bytes | None, example) -> bytes | None:
+    """Write the selected 402 body sample into the payment-required header."""
+    if not pr_b64 or example is None:
+        return pr_b64
+    import base64 as _b64sync
+    try:
+        decoded = json.loads(_b64sync.b64decode(pr_b64))
+        if not isinstance(decoded, dict):
+            return pr_b64
+        ext = decoded.setdefault("extensions", {})
+        if not isinstance(ext, dict):
+            return pr_b64
+        bazaar = ext.setdefault("bazaar", {})
+        if not isinstance(bazaar, dict):
+            return pr_b64
+        info = bazaar.setdefault("info", {})
+        if not isinstance(info, dict):
+            return pr_b64
+        output = info.setdefault("output", {})
+        if not isinstance(output, dict):
+            return pr_b64
+        output["example"] = example
+        return _b64sync.b64encode(json.dumps(decoded, separators=(",", ":")).encode())
+    except Exception:
+        return pr_b64
 
 
 def _with_x402_cors_headers(headers: list) -> list:
@@ -13399,6 +13422,7 @@ def build_app():
                             except Exception:
                                 _q_for_example = None
                             enriched["output_example"] = _http_402_output_example(_q_for_example, example)
+                            pr_b64 = _sync_payment_required_example(pr_b64, enriched["output_example"])
                             enriched["output_example_note"] = (
                                 "Illustrative sample of a paid response shape. Not live data."
                             )

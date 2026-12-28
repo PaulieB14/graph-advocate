@@ -3147,7 +3147,7 @@ def sanitize_caller_schema_reply(rec: dict, request: str | None = None) -> dict:
 def _caller_schema_fallback(request: str, rec: dict | None = None) -> dict:
     """Last-resort caller-shaped object when the model returned routing JSON."""
     import grounded_lookup as _gl
-    keys = _gl.requested_keys(request or "")
+    keys = _gl.requested_root_keys(request or "") or _gl.requested_keys(request or "")
     if rec and _caller_schema_shape_ok(rec, request):
         return rec
     if re.search(r"\bplan\.steps\b", request or "", re.I):
@@ -3155,21 +3155,11 @@ def _caller_schema_fallback(request: str, rec: dict | None = None) -> dict:
         m = re.search(r'plan the goal\s+"([^"]+)"', request or "", re.I)
         if m:
             goal = m.group(1)
-        steps = [
-            {"n": 1, "action": "List the accounts and who shares each one.", "depends_on": []},
-            {"n": 2, "action": "Generate a unique replacement secret for each account.", "depends_on": [1]},
-            {"n": 3, "action": "Rotate each secret and confirm the old one no longer works.", "depends_on": [2]},
-            {"n": 4, "action": "Update every shared holder with the new secret over a private channel.", "depends_on": [3]},
-            {"n": 5, "action": "Record the rotation time and schedule the next rotation.", "depends_on": [4]},
-        ]
+        n = 5
         n_m = re.search(r"exactly\s+(\d+)\s+steps", request or "", re.I)
         if n_m:
             n = max(1, min(12, int(n_m.group(1))))
-            steps = (steps + [{"n": i, "action": f"Complete remaining work for step {i}.",
-                               "depends_on": [i - 1] if i > 1 else []}
-                              for i in range(len(steps) + 1, n + 1)])[:n]
-            for i, step in enumerate(steps, 1):
-                step["n"] = i
+        steps = _goal_specific_plan_steps(goal, n)
         filled = {"goal": goal, "steps": steps, "ref": None}
         if not keys:
             return filled
@@ -3180,6 +3170,23 @@ def _caller_schema_fallback(request: str, rec: dict | None = None) -> dict:
     return _gl.could_not_determine(keys, "caller-schema reply could not be composed")
 
 
+def _goal_specific_plan_steps(goal: str | None, n: int) -> list[dict]:
+    """Build a last-resort plan whose actions name the requested goal."""
+    topic = (goal or "the requested goal").strip() or "the requested goal"
+    templates = [
+        f"Clarify the outcome, constraints, and success criteria for: {topic}.",
+        f"List the people, systems, and inputs needed to complete: {topic}.",
+        f"Do the first concrete piece of work for: {topic}.",
+        f"Check the result of that work against the success criteria for: {topic}.",
+        f"Record what changed and the next follow-up for: {topic}.",
+    ]
+    steps = []
+    for i in range(1, n + 1):
+        action = templates[i - 1] if i <= len(templates) else f"Complete remaining work for step {i} of: {topic}."
+        steps.append({"n": i, "action": action, "depends_on": [i - 1] if i > 1 else []})
+    return steps
+
+
 def _caller_schema_shape_ok(rec: dict, request: str) -> bool:
     if not isinstance(rec, dict) or rec.get("parse_error"):
         return False
@@ -3188,12 +3195,12 @@ def _caller_schema_shape_ok(rec: dict, request: str) -> bool:
             "introduction", "comparison"):
         return False
     import grounded_lookup as _gl
-    keys = _gl.requested_keys(request or "")
+    keys = _gl.requested_root_keys(request or "") or _gl.requested_keys(request or "")
     if not keys:
         return "recommendation" not in rec
     have = {k.lower() for k in rec}
     needed = [k.lower() for k in keys if k.lower() not in ("query_used", "query")]
-    return bool(needed) and all(k in have for k in needed[:3])
+    return bool(needed) and all(k in have for k in needed)
 
 
 # ── Model tiers ───────────────────────────────────────────────────────────────
