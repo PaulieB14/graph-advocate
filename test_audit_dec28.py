@@ -158,6 +158,7 @@ class TestPlanStepsRouting(unittest.TestCase):
         self.assertNotEqual(rec.get("recommendation"), "out-of-scope")
         self.assertIn("steps", rec)
         self.assertEqual(rec["goal"], "rotate the passwords of four shared accounts")
+        self.assertEqual(rec["steps"][0]["action"], "Inventory the four accounts.")
         self.assertNotIn("cache_for_seconds", rec)
         self.assertNotIn("what_i_handle", rec)
 
@@ -201,6 +202,29 @@ class TestPlanStepsRouting(unittest.TestCase):
         complete = {**incomplete, "notes": "done"}
         self.assertFalse(advocate._caller_schema_shape_ok(incomplete, job))
         self.assertTrue(advocate._caller_schema_shape_ok(complete, job))
+
+    def test_shape_ok_accepts_nested_schema_without_root_nested_keys(self):
+        import grounded_lookup as gl
+        job = (
+            'plan.steps: plan the goal "migrate a database". Reply with only a JSON object '
+            '{"ref":"p4","goal":"g","steps":[{"n":1,"action":"do it","depends_on":[]}],'
+            '"meta":{"owner":"ops","priority":1}}'
+        )
+        all_keys = gl.requested_keys(job)
+        root_keys = gl.requested_root_keys(job)
+        self.assertGreater(len(all_keys), 3)
+        self.assertEqual(root_keys, ["ref", "goal", "steps", "meta"])
+        self.assertIn("action", all_keys)
+        self.assertIn("owner", all_keys)
+        rec = {
+            "ref": "p4",
+            "goal": "g",
+            "steps": [{"n": 1, "action": "do it", "depends_on": []}],
+            "meta": {"owner": "ops", "priority": 1},
+        }
+        self.assertTrue(advocate._caller_schema_shape_ok(rec, job))
+        self.assertNotIn("action", rec)
+        self.assertNotIn("owner", rec)
 
 
 class TestOperatorIdentity(unittest.TestCase):

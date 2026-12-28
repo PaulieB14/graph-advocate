@@ -85,6 +85,70 @@ def requested_keys(text: str) -> list[str]:
     return keys
 
 
+def requested_root_keys(text: str) -> list[str]:
+    """Top-level keys of the caller JSON template, ignoring nested properties."""
+    m = re.search(r"json(?:\s+object)?[^{]{0,80}(\{.*\})", text, re.I | re.S)
+    if not m:
+        return []
+    blob = m.group(1)
+    try:
+        parsed = json.loads(blob)
+        if isinstance(parsed, dict):
+            return list(parsed)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        pass
+    keys: list[str] = []
+    depth = 0
+    in_str = False
+    escape = False
+    i = 0
+    while i < len(blob):
+        ch = blob[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            if depth == 1:
+                j = i + 1
+                buf = []
+                esc = False
+                while j < len(blob):
+                    c = blob[j]
+                    if esc:
+                        buf.append(c)
+                        esc = False
+                    elif c == "\\":
+                        esc = True
+                    elif c == '"':
+                        break
+                    else:
+                        buf.append(c)
+                    j += 1
+                k = "".join(buf)
+                rest = blob[j + 1:].lstrip()
+                if rest.startswith(":") and re.fullmatch(r"[A-Za-z_][\w\-]*", k) and k not in keys:
+                    keys.append(k)
+                i = j + 1
+                continue
+            in_str = True
+            i += 1
+            continue
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+            if depth <= 0:
+                break
+        i += 1
+    return keys
+
+
 def _pool_query(pool: str) -> str:
     return (f'{{ pool(id: "{pool.lower()}") {{ id feeTier '
             f'token0 {{ id symbol decimals }} token1 {{ id symbol decimals }} }} }}')

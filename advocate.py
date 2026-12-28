@@ -3147,7 +3147,7 @@ def sanitize_caller_schema_reply(rec: dict, request: str | None = None) -> dict:
 def _caller_schema_fallback(request: str, rec: dict | None = None) -> dict:
     """Last-resort caller-shaped object when the model returned routing JSON."""
     import grounded_lookup as _gl
-    keys = _gl.requested_keys(request or "")
+    keys = _gl.requested_root_keys(request or "") or _gl.requested_keys(request or "")
     if rec and _caller_schema_shape_ok(rec, request):
         return rec
     if re.search(r"\bplan\.steps\b", request or "", re.I):
@@ -3195,7 +3195,7 @@ def _caller_schema_shape_ok(rec: dict, request: str) -> bool:
             "introduction", "comparison"):
         return False
     import grounded_lookup as _gl
-    keys = _gl.requested_keys(request or "")
+    keys = _gl.requested_root_keys(request or "") or _gl.requested_keys(request or "")
     if not keys:
         return "recommendation" not in rec
     have = {k.lower() for k in rec}
