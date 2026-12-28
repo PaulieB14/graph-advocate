@@ -174,6 +174,33 @@ class TestPlanStepsRouting(unittest.TestCase):
         self.assertNotEqual(rec.get("recommendation"), "out-of-scope")
         self.assertEqual(len(rec["steps"]), 5)
         self.assertNotIn("cache_for_seconds", rec)
+        joined = " ".join(s["action"] for s in rec["steps"]).lower()
+        self.assertIn("rotate the passwords of four shared accounts", joined)
+
+    def test_plan_fallback_is_goal_specific_for_unrelated_goals(self):
+        job = (
+            'plan.steps: plan the goal "launch a documentation website" in exactly '
+            '5 steps. Reply with only a JSON object {"ref":"p2","goal":"<the goal>","steps":'
+            '[{"n":1,"action":"<what to do>","depends_on":[]}]}'
+        )
+        rec = advocate._caller_schema_fallback(job)
+        self.assertEqual(rec["goal"], "launch a documentation website")
+        self.assertEqual(len(rec["steps"]), 5)
+        joined = " ".join(s["action"] for s in rec["steps"]).lower()
+        self.assertIn("launch a documentation website", joined)
+        self.assertNotIn("password", joined)
+        self.assertNotIn("shared holder", joined)
+        self.assertNotIn("replacement secret", joined)
+
+    def test_shape_ok_requires_every_requested_key(self):
+        job = (
+            'plan.steps: plan the goal "migrate a database". Reply with only a JSON object '
+            '{"ref":"p3","goal":"g","steps":[],"notes":""}'
+        )
+        incomplete = {"ref": "p3", "goal": "g", "steps": []}
+        complete = {**incomplete, "notes": "done"}
+        self.assertFalse(advocate._caller_schema_shape_ok(incomplete, job))
+        self.assertTrue(advocate._caller_schema_shape_ok(complete, job))
 
 
 class TestOperatorIdentity(unittest.TestCase):
@@ -267,6 +294,36 @@ class TestPreviewRoutingAndLabels(unittest.TestCase):
         self.assertIn("wallet", poly)
         self.assertEqual(srv._pick_output_example(
             "Uniswap spot vs Hyperliquid perp basis")[0], "uniswap/basis")
+        self.assertEqual(srv._pick_output_example("How big is Polymarket overall?")[0], "routing")
+        self.assertEqual(srv._pick_output_example("Hyperliquid BTC open interest")[0], "routing")
+        self.assertEqual(srv._pick_output_example(
+            "Polymarket trader PnL for wallet 0x38e598961dd0456a7fb2e758bd433d3e59fb8a4a")[0],
+            "polymarket/pnl")
+        self.assertEqual(srv._pick_output_example(
+            "Hyperliquid liquidation risk for 0xecb63caa")[0], "hyperliquid/risk")
+
+    def test_payment_required_header_matches_selected_body_sample(self):
+        import base64
+        import json
+        import a2a_server as srv
+        uni = {
+            "recommendation": "subgraph-registry",
+            "result": {"label": "live result (real rows from The Graph)", "indexed_block": 26395665},
+        }
+        header = srv._encode_payment_required_header({
+            "x402Version": 2,
+            "extensions": {"bazaar": {"info": {"output": {"example": uni}}}},
+        })
+        selected = srv._http_402_output_example(
+            "Polymarket trader PnL for wallet 0x38e598961dd0456a7fb2e758bd433d3e59fb8a4a",
+            uni,
+        )
+        synced = srv._sync_payment_required_example(header, selected)
+        decoded = json.loads(base64.b64decode(synced))
+        header_example = decoded["extensions"]["bazaar"]["info"]["output"]["example"]
+        self.assertEqual(header_example, selected)
+        self.assertNotEqual(header_example, uni)
+        self.assertIn("wallet", header_example)
 
     def test_preview_missing_q_covers_curve_and_lido_lend(self):
         import a2a_server
