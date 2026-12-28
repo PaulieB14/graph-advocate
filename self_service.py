@@ -33,6 +33,23 @@ _DATA_PATH_RE = re.compile(
 
 _GA_NAME_RE = re.compile(r"\b(?:graph[\s-]?advocate|graphadvocate)\b", re.I)
 
+_IDENTITY_RE = re.compile(
+    r"\bwho\s+(?:built|made|created|operates|runs|owns|hosts)\b"
+    r"|\b(?:operator|owner)\s+of\b"
+    r"|\boperated\s+by\b"
+    r"|\bare\s+you\s+(?:edge\s*(?:&|and)\s*node|from\s+edge)"
+    r"|\b(?:edge\s*(?:&|and)\s*node).{0,48}\b(?:operate|operates|built|run|runs|host)"
+    r"|\bwho\s+are\s+you\b",
+    re.I,
+)
+
+IDENTITY_REASON = (
+    "Graph Advocate is an independent agent built and operated by Graphtronauts "
+    "(Paul / PaulieB14). It is not operated by Edge & Node. Edge & Node is a core "
+    "developer of The Graph protocol, which is a different organisation from the "
+    "operator of graphadvocate.com."
+)
+
 # Phrases that may continue a self-service question. Anything else after the
 # matched phrase (especially "for/on <chain or product>") stays on the data path.
 _SELF_CONTINUE_RE = re.compile(
@@ -118,6 +135,25 @@ def _self_ask_match(text: str) -> bool:
     return bool(_SELF_CONTINUE_RE.search(rest))
 
 
+def is_identity_question(text: str | None) -> bool:
+    """True for questions about who built or operates Graph Advocate."""
+    if not text or not str(text).strip():
+        return False
+    raw = str(text).strip()
+    if not _IDENTITY_RE.search(raw):
+        return False
+    # "who built Uniswap" is a protocol question, not a GA identity question.
+    if _GA_NAME_RE.search(raw) or re.search(r"\b(?:you|your|this agent|this service)\b", raw, re.I):
+        return True
+    if re.search(r"\bedge\s*(?:&|and)\s*node\b", raw, re.I):
+        return True
+    return bool(re.search(r"\bwho\s+are\s+you\b", raw, re.I))
+
+
+def identity_chat_reply() -> str:
+    return IDENTITY_REASON
+
+
 def is_self_service_question(text: str | None) -> bool:
     """True only for clear questions about Graph Advocate itself.
 
@@ -131,6 +167,8 @@ def is_self_service_question(text: str | None) -> bool:
     # paths such as /lido-lend contain words the veto otherwise treats as
     # protocol data, and "price of /ask" contains "price of".
     if _asks_about_own_paid_path(raw):
+        return True
+    if is_identity_question(raw):
         return True
     if _DATA_PATH_RE.search(raw):
         return False
@@ -181,9 +219,27 @@ def paid_endpoints(catalog: dict | None = None, route_price_cents: int | None = 
     return rows
 
 
+def identity_answer() -> dict[str, Any]:
+    return {
+        "recommendation": "introduction",
+        "name": "Graph Advocate",
+        "reason": IDENTITY_REASON,
+        "confidence": "high",
+        "query_ready": None,
+        "operator": "Graphtronauts",
+        "operator_github": "PaulieB14",
+        "independent_of": "Edge & Node",
+        "alternatives": [],
+        "_self_service": True,
+        "_identity": True,
+    }
+
+
 def route_answer(request: str, catalog: dict | None = None,
                  route_price_cents: int | None = None) -> dict[str, Any]:
     """Routing-shaped answer listing GA endpoints, prices, and payment steps."""
+    if is_identity_question(request):
+        return identity_answer()
     endpoints = paid_endpoints(catalog, route_price_cents)
     if route_price_cents is None:
         _, route_price_cents = _catalog_and_route_price()

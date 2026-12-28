@@ -506,6 +506,8 @@ def _rows_curve_pools(data: dict) -> list[dict]:
 
 
 def _curve(low: str, n: int = TOP_N) -> dict | None:
+    if not re.search(r"\bcurve\b", low):
+        return None  # never treat a generic volume question as Curve pools
     if _ADDRESS_RE.search(low) or _CURVE_CHAIN_RE.search(low):
         return None  # pool-specific or a chain other than the verified Ethereum subgraph
     return _spec(

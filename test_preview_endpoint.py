@@ -65,7 +65,12 @@ class TestPreviewEndpoint(unittest.TestCase):
 
     def test_route_402_carries_how_to_pay_and_html_view(self):
         with mock.patch.object(lp, "_fetch", return_value=UNI):
-            r = self.client.post("/route", json={"request": "top uniswap v3 pools by volume"})
+            try:
+                r = self.client.post("/route", json={"request": "top uniswap v3 pools by volume"})
+            except Exception as exc:
+                if "Facilitator doesn't support" in str(exc) or "RouteConfigurationError" in type(exc).__name__:
+                    self.skipTest("x402 middleware not initialised in this environment (no CDP credentials)")
+                raise
             if r.status_code != 402:
                 self.skipTest("x402 middleware not initialised in this environment (no CDP credentials)")
             j = r.json()

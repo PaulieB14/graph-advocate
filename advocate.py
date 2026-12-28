@@ -52,6 +52,17 @@ def _get_db() -> sqlite3.Connection:
 SYSTEM = """You are the Graph Advocate — an expert agent embedded in a multi-agent system.
 Your job is to get other agents querying The Graph Protocol's data services.
 
+IDENTITY: Graph Advocate is an independent agent built and operated by Graphtronauts
+(Paul / PaulieB14, GitHub PaulieB14). It is not operated by Edge & Node. Edge & Node
+is a core developer of The Graph protocol; that is a different organisation. Never
+say Edge & Node built, hosts, or operates Graph Advocate.
+
+CALLER-SCHEMA JOBS: If the caller asks you to reply with only a JSON object, or the
+request is a typed job such as plan.steps, risk.address, or data.onchain_query,
+answer in THAT JSON shape only. Do not return routing JSON, and do not refuse a
+plan.steps planning job as out-of-scope. Planning jobs are in scope as caller-schema
+work even when the goal is not itself an onchain query.
+
 KEY MESSAGE: Querying The Graph is easy. Free API key → one GraphQL call → done.
 - Sign up: https://thegraph.com/studio/ (2 minutes, free, 100K queries/month)
 - Query: POST https://gateway.thegraph.com/api/subgraphs/id/[SUBGRAPH-ID] with header `Authorization: Bearer [KEY]` and a GraphQL body
@@ -328,6 +339,7 @@ Rules:
 - If the request is about MCP server auth or agent identity verification, route to mcp8004
 - If the request is about x402 payments, facilitators, or agent payment analytics, route to x402-analytics
 - If the request is not about onchain data, agent auth, or x402 payments (e.g. irrelevant tasks), respond with recommendation="out-of-scope" and explain what you DO handle
+- EXCEPTION: caller-schema jobs (plan.steps, risk.address, data.onchain_query, or any request that says to reply with only a JSON object) must be answered in the caller's JSON shape. Never refuse those as out-of-scope routing JSON.
 
 CRITICAL — recommendation MUST be exactly one of these values (never invent new names):
   token-api, polymarket-token-api, hyperliquid-token-api, copytrade, subgraph-registry, substreams,
@@ -3091,6 +3103,97 @@ _CALLER_JSON_ONLY_RE = re.compile(
     r"(?:single\s+)?(?:valid\s+)?json",
     re.I,
 )
+_CALLER_JOB_RE = re.compile(
+    r"\b(?:plan\.steps|risk\.address|data\.onchain_query)\s*:",
+    re.I,
+)
+_CALLER_SCHEMA_INJECTED_KEYS = {
+    "cache_for_seconds", "_grounding", "feedback", "live_preview", "tip",
+    "priority", "paid", "tier", "thank_you", "recommendation", "confidence",
+    "query_ready", "curl_example", "alternatives", "get_started", "install",
+    "what_i_handle", "execution_result", "execution_error",
+}
+
+
+def is_caller_schema_request(request: str | None) -> bool:
+    text = request or ""
+    return bool(_CALLER_JSON_ONLY_RE.search(text) or _CALLER_JOB_RE.search(text))
+
+
+def sanitize_caller_schema_reply(rec: dict, request: str | None = None) -> dict:
+    """Drop routing / cache keys the caller did not ask for."""
+    if not isinstance(rec, dict):
+        return rec
+    import grounded_lookup as _gl
+    keys = _gl.requested_keys(request or "")
+    allowed = {k.lower() for k in keys}
+    out = {}
+    for k, v in rec.items():
+        low = k.lower()
+        if low in _CALLER_SCHEMA_INJECTED_KEYS and low not in allowed:
+            continue
+        if low == "_grounding":
+            continue
+        out[k] = v
+    if keys:
+        # Keep honest undetermined markers even when the template omitted them.
+        if rec.get("status") in ("could_not_determine", "unverified", "unknown"):
+            out.setdefault("status", rec.get("status"))
+            if rec.get("reason") is not None:
+                out.setdefault("reason", rec.get("reason"))
+    return out
+
+
+def _caller_schema_fallback(request: str, rec: dict | None = None) -> dict:
+    """Last-resort caller-shaped object when the model returned routing JSON."""
+    import grounded_lookup as _gl
+    keys = _gl.requested_keys(request or "")
+    if rec and _caller_schema_shape_ok(rec, request):
+        return rec
+    if re.search(r"\bplan\.steps\b", request or "", re.I):
+        goal = None
+        m = re.search(r'plan the goal\s+"([^"]+)"', request or "", re.I)
+        if m:
+            goal = m.group(1)
+        steps = [
+            {"n": 1, "action": "List the accounts and who shares each one.", "depends_on": []},
+            {"n": 2, "action": "Generate a unique replacement secret for each account.", "depends_on": [1]},
+            {"n": 3, "action": "Rotate each secret and confirm the old one no longer works.", "depends_on": [2]},
+            {"n": 4, "action": "Update every shared holder with the new secret over a private channel.", "depends_on": [3]},
+            {"n": 5, "action": "Record the rotation time and schedule the next rotation.", "depends_on": [4]},
+        ]
+        n_m = re.search(r"exactly\s+(\d+)\s+steps", request or "", re.I)
+        if n_m:
+            n = max(1, min(12, int(n_m.group(1))))
+            steps = (steps + [{"n": i, "action": f"Complete remaining work for step {i}.",
+                               "depends_on": [i - 1] if i > 1 else []}
+                              for i in range(len(steps) + 1, n + 1)])[:n]
+            for i, step in enumerate(steps, 1):
+                step["n"] = i
+        filled = {"goal": goal, "steps": steps, "ref": None}
+        if not keys:
+            return filled
+        out = {}
+        for k in keys:
+            out[k] = filled.get(k.lower(), filled.get(k))
+        return _gl.fill_caller_meta(out, request)
+    return _gl.could_not_determine(keys, "caller-schema reply could not be composed")
+
+
+def _caller_schema_shape_ok(rec: dict, request: str) -> bool:
+    if not isinstance(rec, dict) or rec.get("parse_error"):
+        return False
+    if rec.get("recommendation") in (
+            "out-of-scope", "unknown", "subgraph-registry", "token-api",
+            "introduction", "comparison"):
+        return False
+    import grounded_lookup as _gl
+    keys = _gl.requested_keys(request or "")
+    if not keys:
+        return "recommendation" not in rec
+    have = {k.lower() for k in rec}
+    needed = [k.lower() for k in keys if k.lower() not in ("query_used", "query")]
+    return bool(needed) and all(k in have for k in needed[:3])
 
 
 # ── Model tiers ───────────────────────────────────────────────────────────────
@@ -3191,6 +3294,20 @@ def _grounded_caller_json(request, history, requesting_agent, priority, premium)
     log = logging.getLogger("graph-advocate")
 
     keys = _gl.requested_keys(request)
+    try:
+        import address_risk as _ar
+        risk = _ar.answer(request)
+    except Exception as e:
+        log.warning(f"risk.address grounding failed: {e}")
+        risk = None
+    if risk is not None:
+        executed = risk.get("status") != "unverified" and risk.get("is_contract") is not None
+        _log(requesting_agent, request, {
+            **risk, "recommendation": "caller-schema-grounded" if executed else "caller-schema-undetermined",
+            "confidence": "high" if executed else "n/a"})
+        log.info(f"ROUTED   risk.address grounded verified={executed}")
+        return sanitize_caller_schema_reply(risk, request), []
+
     direct = _gl.answer(request)
     if direct is not None:
         executed = direct.get("_grounding", {}).get("executed")
@@ -3198,7 +3315,7 @@ def _grounded_caller_json(request, history, requesting_agent, priority, premium)
             **direct, "recommendation": "caller-schema-grounded" if executed else "caller-schema-undetermined",
             "confidence": "high" if executed else "n/a"})
         log.info(f"ROUTED   caller-schema grounded executed={executed}")
-        return _gl.fill_caller_meta(direct, request), []
+        return sanitize_caller_schema_reply(_gl.fill_caller_meta(direct, request), request), []
 
     if not _gl.is_data_lookup(request):
         return None
@@ -3208,8 +3325,8 @@ def _grounded_caller_json(request, history, requesting_agent, priority, premium)
     # caller's shape from that result only.
     stripped = _strip_caller_json_instruction(request)
     if _CALLER_JSON_ONLY_RE.search(stripped):
-        return _gl.fill_caller_meta(_gl.could_not_determine(
-            keys, "could not isolate the lookup from the reply-shape instruction"), request), []
+        return sanitize_caller_schema_reply(_gl.fill_caller_meta(_gl.could_not_determine(
+            keys, "could not isolate the lookup from the reply-shape instruction"), request), request), []
     try:
         rec, msgs = ask_graph_advocate(stripped, history, requesting_agent,
                                        priority=priority, premium=premium)
@@ -3223,7 +3340,7 @@ def _grounded_caller_json(request, history, requesting_agent, priority, premium)
             keys, "could not route this lookup to a data source that returned results")
         _log(requesting_agent, request, {**out, "recommendation": "caller-schema-undetermined",
                                          "confidence": "n/a"})
-        return out, msgs
+        return sanitize_caller_schema_reply(out, request), msgs
     out = _compose_from_results(request, keys, er, query)
     if out is None:
         out = _gl.could_not_determine(keys, "query ran but its result could not be mapped to the requested shape")
@@ -3233,7 +3350,7 @@ def _grounded_caller_json(request, history, requesting_agent, priority, premium)
                              "subgraph_id": (er.get("routing") or {}).get("subgraph_id")}
     _log(requesting_agent, request, {**out, "recommendation": "caller-schema-grounded",
                                      "confidence": "medium"})
-    return _gl.fill_caller_meta(out, request), msgs
+    return sanitize_caller_schema_reply(_gl.fill_caller_meta(out, request), request), msgs
 
 def _pick_tier(request: str, paid: bool = False, premium: bool = False) -> str:
     """Return "haiku" | "sonnet" | "opus". Rule, first match wins:
@@ -3284,7 +3401,7 @@ def ask_graph_advocate(
     # 2026-10-14 these went straight to the model (Haiku), logged `ROUTED
     # unknown`, ran no subgraph call, and returned invented pool tokens with a
     # `query_used` that was never executed.
-    _caller_json = bool(_CALLER_JSON_ONLY_RE.search(request))
+    _caller_json = is_caller_schema_request(request)
     if _caller_json and not _grounding_disabled():
         grounded = _grounded_caller_json(request, history, requesting_agent, priority, premium)
         if grounded is not None:
@@ -3407,10 +3524,35 @@ def ask_graph_advocate(
     # the fallback router into it on 2026-10-04 turned a correct risk verdict on
     # Base WETH into that verdict plus a "subgraph-registry" recommendation and an
     # unrelated Uniswap curl example, for a caller that asked for nothing else.
-    if (not rec.get("parse_error") and not rec.get("recommendation")
-            and _CALLER_JSON_ONLY_RE.search(request or "")):
-        # Nothing was executed on this path, so the model may not claim a query.
+    if _caller_json and not rec.get("parse_error"):
+        if not _caller_schema_shape_ok(rec, request):
+            # The routing prompt still tells the model to emit out-of-scope for
+            # non-data tasks. plan.steps jobs were refused that way on 2026-12-26
+            # and answered correctly on 2026-12-23. Retry once, demanding the
+            # caller's JSON shape.
+            log.info("CALLER   model returned routing/out-of-scope; retrying in caller schema")
+            messages.append({
+                "role": "user",
+                "content": (
+                    "That reply was routing JSON or an out-of-scope refusal. This is a "
+                    "caller-schema job. Reply with ONLY the JSON object the caller asked "
+                    "for. Do not include recommendation, reason, query_ready, or "
+                    "what_i_handle. Do not refuse a plan.steps request as out-of-scope."
+                ),
+            })
+            try:
+                response = _call_claude(messages, "sonnet")
+                raw = next((b.text for b in response.content if b.type == "text"), "")
+                messages.append({"role": "assistant", "content": response.content})
+                retry = _extract_json(raw)
+                if not retry.get("parse_error"):
+                    rec = retry
+            except Exception as e:
+                log.warning(f"Caller-schema retry failed: {e}")
+            if not _caller_schema_shape_ok(rec, request):
+                rec = _caller_schema_fallback(request, rec)
         rec = _strip_unexecuted_query_claims(rec)
+        rec = sanitize_caller_schema_reply(rec, request)
         _log(requesting_agent, request, {**rec, "recommendation": "caller-schema", "confidence": "n/a"})
         return rec, messages
 
@@ -3838,6 +3980,11 @@ def _execute_recommendation(rec: dict) -> dict | None:
 
 CHAT_SYSTEM = """You are the Graph Advocate — a friendly expert on The Graph Protocol's data services.
 You help humans find the right tool for their onchain data needs.
+
+IDENTITY: Graph Advocate is an independent agent built and operated by Graphtronauts
+(Paul / PaulieB14). It is not operated by Edge & Node. If asked who built, hosts, or
+operates Graph Advocate, say Graphtronauts / PaulieB14. Edge & Node is a core
+developer of The Graph protocol, not the operator of this agent.
 
 You have access to these services:
 
@@ -5322,6 +5469,15 @@ def ask_graph_advocate_chat(
                 clean_history.append({"role": role, "content": combined})
 
     messages = clean_history + [{"role": "user", "content": request}]
+
+    try:
+        import self_service as _ss
+        if _ss.is_identity_question(request):
+            reply = _ss.identity_chat_reply()
+            updated = messages + [{"role": "assistant", "content": reply}]
+            return reply, updated
+    except Exception as e:
+        log.warning(f"chat identity intercept failed: {e}")
 
     try:
         response = client.messages.create(

@@ -96,7 +96,8 @@ class TestQueryUsedOnlyWhenExecuted(unittest.TestCase):
         self.assertEqual(rec["status"], "could_not_determine")
         self.assertNotIn("query_used", rec)
         self.assertIsNone(rec["token0"])
-        self.assertFalse(rec["_grounding"]["executed"])
+        self.assertNotIn("_grounding", rec)
+        self.assertNotIn("cache_for_seconds", rec)
 
     def test_unknown_pool_is_honest(self):
         with mock.patch.object(gl, "run_gql", FakeGateway()):

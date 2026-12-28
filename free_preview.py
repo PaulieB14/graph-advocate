@@ -44,7 +44,7 @@ _day = {"d": "", "n": 0}
 _PROBE_RE = re.compile(
     r"^\s*(ping|pong|hi|hello|hey|test|status|health|healthcheck|ok|ready)\W*$"
     r"|reply (only )?with (just |only )?(the )?(single )?word"
-    r"|taifoon|agentprobe|liveness|conformance probe|capability survey"
+    r"|agentprobe|liveness|conformance probe|capability survey"
     r"|what can you do|state your useful capabilities|who are you|list (your )?(tools|capabilities|skills)"
     r"|do not (execute tools|run a paid|make purchases)|紫薇|hermes",
     re.I,
@@ -220,12 +220,39 @@ def is_spam_pitch(text: str | None) -> bool:
     return bool(_SPAM_PITCH_RE.search(text))
 
 
+_V1_POLL_RE = re.compile(r"(?:^|\b)(?:poll\s+)?/v1/[a-z0-9_./?-]+", re.I)
+_BASIS_RE = re.compile(r"\bbasis\b", re.I)
+_QUERY_VOLUME_RE = re.compile(
+    r"\bsubgraphs?\b.{0,48}\b(?:query[- ]volume|most queried|query volume|leaderboard)\b"
+    r"|\b(?:query[- ]volume|most queried|top queried).{0,48}\bsubgraphs?\b"
+    r"|\bwhich subgraph has the most (?:query )?volume\b",
+    re.I,
+)
+
+_BASIS_TOPIC = (
+    "uniswap-basis",
+    "Uniswap spot vs Hyperliquid perp basis (cross-venue JOIN)",
+    "/uniswap/basis",
+    "spot price, perp price, basis_pct and a perp_premium/perp_discount/aligned signal",
+    _ex_http("POST", "/uniswap/basis", {"coin": "ETH", "chain": "ethereum"},
+             "Example paid endpoint + body for Uniswap vs Hyperliquid basis. Not live data."),
+)
+_QUERY_VOLUME_TOPIC = (
+    "subgraph-query-volume",
+    "Graph Network subgraph registry ranked by query volume (QoS / registry)",
+    "/route",
+    "the subgraphs with the most query volume, not DEX pool lifetime volume",
+    None,
+)
+
+
 def is_real_question(text: str | None) -> bool:
     if not text:
         return False
     t = text.strip()
     short_ok = bool(re.search(r"[a-z0-9-]\.eth\b|\b0x[0-9a-fA-F]{6,}", t))  # "resolve nick.eth" is a real question
-    if len(t) < 12 or (len(t.split()) < 3 and not (short_ok and len(t.split()) >= 2)):
+    v1_poll = bool(_V1_POLL_RE.search(t))
+    if not v1_poll and (len(t) < 12 or (len(t.split()) < 3 and not (short_ok and len(t.split()) >= 2))):
         return False
     if is_spam_pitch(t):
         return False
@@ -299,6 +326,11 @@ def _match_topic(low: str) -> tuple[str, str, str, str, dict | None]:
             return _LIDO_LEND_TOPIC
     except Exception:
         pass
+    if _BASIS_RE.search(low) and (
+            re.search(r"\buniswap\b|\bspot\b", low) and re.search(r"\bhyperliquid\b|\bperp", low)):
+        return _BASIS_TOPIC
+    if _QUERY_VOLUME_RE.search(low) and not re.search(r"\bcurve\b", low):
+        return _QUERY_VOLUME_TOPIC
     for kws, tid, s, e, f, ex in _TOPICS:
         # ".eth" is a suffix ("vitalik.eth"), so the leading-boundary rule below can never
         # match it; names fell through to the generic fallback topic.
