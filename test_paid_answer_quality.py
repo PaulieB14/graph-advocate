@@ -361,7 +361,7 @@ class TestAskCoverage(unittest.TestCase):
         payload = {
             "question": BUYER_ASK,
             "answer": "There are 132,187,043 settlement rows, from May 9, 2025 to June 3, 2026.",
-            "sql_trace": [],
+            "sql_trace": [{"sql": "SELECT COUNT(*) FROM settlements", "ms": 10, "rows": 1}],
         }
         out = wc.attach_to_payload(payload, BUYER_ASK, now=date(2026, 12, 24))
         cov = out["warehouse_coverage"]
@@ -399,7 +399,10 @@ class TestAskCoverage(unittest.TestCase):
         import warehouse_coverage as wc
         wc.reset_for_tests(start="2026-12-01", end="2026-12-23", precision="day",
                            source="x402-watch-ask-page")
-        payload = {"answer": "Volume rose.", "sql_trace": []}
+        payload = {
+            "answer": "Volume rose.",
+            "sql_trace": [{"sql": "SELECT day, SUM(amount) FROM daily_stats GROUP BY day", "ms": 8, "rows": 23}],
+        }
         out = wc.attach_to_payload(payload, "When did volume inflect?", now=date(2026, 12, 24))
         self.assertFalse(out["warehouse_coverage"]["stale"])
         self.assertFalse(out["data_stale"])
@@ -412,7 +415,50 @@ class TestAskCoverage(unittest.TestCase):
                                    "top recipients last 30 days", now=date(2026, 12, 24))
         self.assertIn("warehouse_coverage", out)
         self.assertIn("data_stale", out)
+        # No SQL ran, so the reader-visible banner stays off the answer text.
+        self.assertEqual(out["answer"], "Top recipient is 0xabc.")
+        self.assertNotIn("Warehouse coverage", out["answer"])
+
+    def test_warehouse_question_with_sql_keeps_coverage_banner(self):
+        import warehouse_coverage as wc
+        from polling_endpoints import normalize_paid_response
+        payload = {
+            "question": BUYER_ASK,
+            "answer": "There are 132,187,043 settlement rows.",
+            "sql_trace": [{"sql": "SELECT COUNT(*) FROM settlements", "ms": 10, "rows": 1}],
+        }
+        out = wc.attach_to_payload(payload, BUYER_ASK, now=date(2026, 12, 31))
         self.assertTrue(out["answer"].startswith("Warehouse coverage:"))
+        self.assertIn("STALE", out["answer"])
+        self.assertIn("132,187,043", out["answer"])
+        self.assertIn("warehouse_coverage", out)
+        self.assertTrue(out["data_stale"])
+        rows = normalize_paid_response(out)["rows"]
+        self.assertEqual(rows[0]["answer"], out["answer"])
+        self.assertTrue(rows[0]["answer"].startswith("Warehouse coverage:"))
+
+    def test_non_warehouse_question_with_empty_sql_trace_has_no_banner(self):
+        import warehouse_coverage as wc
+        from polling_endpoints import normalize_paid_response
+        puzzle = "A warehouse holds 29 boxes with 22 jars..."
+        payload = {
+            "question": puzzle,
+            "answer": "509",
+            "sql_trace": [],
+        }
+        out = wc.attach_to_payload(payload, puzzle, now=date(2026, 12, 31))
+        self.assertEqual(out["answer"], "509")
+        self.assertNotIn("Warehouse coverage", out["answer"])
+        self.assertNotIn("STALE", out["answer"])
+        # Structured fields stay on the JSON even when the banner is omitted.
+        self.assertIn("warehouse_coverage", out)
+        self.assertIn("data_stale", out)
+        self.assertTrue(out["data_stale"])
+        self.assertEqual(out["warehouse_coverage"]["start"], "2025-05")
+        self.assertEqual(out["warehouse_coverage"]["end"], "2026-06")
+        rows = normalize_paid_response(out)["rows"]
+        self.assertEqual(rows[0]["answer"], "509")
+        self.assertNotIn("Warehouse coverage", rows[0]["answer"])
 
     def test_ask_descriptions_mention_coverage_before_pay(self):
         import warehouse_coverage as wc
@@ -467,6 +513,51 @@ class TestAskCoverage(unittest.TestCase):
         self.assertIn("sql_trace", d)
         self.assertIn("model", d)
         self.assertEqual(d["question"], BUYER_ASK)
+
+    def test_paid_ask_handler_skips_banner_when_sql_trace_empty(self):
+        import warehouse_coverage as wc
+        wc.reset_for_tests()
+        import x402.http.middleware.fastapi as mw
+        import a2a_server
+        from starlette.testclient import TestClient
+
+        puzzle = "A warehouse holds 29 boxes with 22 jars..."
+
+        class _Resp:
+            def raise_for_status(self): pass
+            def json(self):
+                return {
+                    "answer": "509",
+                    "trace": [],
+                    "model": "claude-sonnet-4-6",
+                    "total_ms": 12,
+                }
+
+        class _Client:
+            def __init__(self, *a, **k): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def post(self, *a, **k): return _Resp()
+
+        with mock.patch.object(mw, "PaymentMiddlewareASGI", lambda app, **kw: app):
+            app = a2a_server.build_app()
+        c = TestClient(app)
+        with mock.patch("httpx.AsyncClient", _Client):
+            r = c.post("/ask", json={"question": puzzle})
+        if r.status_code == 404:
+            self.skipTest("x402 /ask not mounted without CDP credentials")
+        self.assertEqual(r.status_code, 200, r.text[:400])
+        d = r.json()
+        self.assertEqual(d["answer"], "509")
+        self.assertNotIn("Warehouse coverage", d["answer"])
+        self.assertNotIn("STALE", d["answer"])
+        self.assertEqual(d.get("sql_trace"), [])
+        self.assertIn("warehouse_coverage", d)
+        self.assertIn("data_stale", d)
+        rows = d.get("rows") or []
+        if rows and isinstance(rows[0], dict) and "answer" in rows[0]:
+            self.assertEqual(rows[0]["answer"], "509")
+            self.assertNotIn("Warehouse coverage", rows[0]["answer"])
 
 
 class TestAskSubgraphFallbackFreshness(unittest.TestCase):

@@ -235,12 +235,31 @@ def ask_skill_description(now: date | datetime | None = None) -> str:
     )
 
 
+def _warehouse_was_queried(payload: dict) -> bool:
+    """True when this /ask answer actually ran warehouse SQL.
+
+    x402-watch names the list `trace`; the paid handler remaps it to `sql_trace`.
+    An empty list means the model answered without touching the warehouse.
+    """
+    trace = payload.get("sql_trace")
+    if not isinstance(trace, list):
+        trace = payload.get("trace")
+    return isinstance(trace, list) and len(trace) > 0
+
+
 def attach_to_payload(payload: dict, question: str, now: date | datetime | None = None) -> dict:
-    """Add machine-readable coverage and reader-visible wording. Does not learn from this answer."""
+    """Add machine-readable coverage and reader-visible wording. Does not learn from this answer.
+
+    The coverage/STALE banner is prepended to `answer` only when the warehouse
+    was actually queried. Structured `warehouse_coverage` and `data_stale` stay
+    on every success payload.
+    """
     cov = snapshot(now)
-    sentence = coverage_sentence(cov, now)
     payload["warehouse_coverage"] = cov
     payload["data_stale"] = bool(cov["stale"])
+    if not _warehouse_was_queried(payload):
+        return payload
+    sentence = coverage_sentence(cov, now)
     answer = str(payload.get("answer") or "")
     if sentence not in answer:
         payload["answer"] = sentence + ("\n\n" + answer if answer else "")
